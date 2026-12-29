@@ -1,0 +1,146 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:Nancy.Host.Desktop.ViewModels"
+             x:Class="Nancy.Host.Desktop.Views.SlotInspectorView"
+             x:DataType="vm:SlotInspectorViewModel">
+  <Border Background="#1E293B"
+          BorderBrush="#334155"
+          BorderThickness="1"
+          CornerRadius="6"
+          Padding="12">
+    <ScrollViewer VerticalScrollBarVisibility="Auto">
+      <StackPanel Spacing="10">
+        <TextBlock Text="{Binding SelectedSlotTitle}"
+                   FontSize="15"
+                   FontWeight="Bold"
+                   Foreground="#38BDF8" />
+
+        <Border Background="#0F172A"
+                CornerRadius="4"
+                Padding="8">
+          <StackPanel Spacing="4">
+            <TextBlock Text="{Binding SelectedStateText}"
+                       FontSize="13"
+                       FontWeight="SemiBold"
+                       Foreground="#F8FAFC" />
+            <TextBlock Text="{Binding FaultDetailText}"
+                       FontSize="11"
+                       Foreground="#94A3B8"
+                       TextWrapping="Wrap" />
+          </StackPanel>
+        </Border>
+
+        <TextBlock Text="单工位装夹与开关电控制"
+                   FontSize="12"
+                   FontWeight="SemiBold"
+                   Foreground="#CBD5E1" />
+
+        <Grid ColumnDefinitions="80,*" RowDefinitions="Auto,Auto" RowSpacing="6" ColumnSpacing="8">
+          <TextBlock Grid.Row="0" Grid.Column="0" Text="产品条码" VerticalAlignment="Center" Foreground="#94A3B8" FontSize="12" />
+          <TextBox Grid.Row="0" Grid.Column="1" Text="{Binding InputProductId}" Watermark="输入SN条码" />
+
+          <TextBlock Grid.Row="1" Grid.Column="0" Text="目标秒数" VerticalAlignment="Center" Foreground="#94A3B8" FontSize="12" />
+          <NumericUpDown Grid.Row="1"
+                         Grid.Column="1"
+                         Value="{Binding InputDurationValue}"
+                         Minimum="1"
+                         Maximum="604800"
+                         Increment="10" />
+        </Grid>
+
+        <UniformGrid Columns="3" ColumnSpacing="6">
+          <Button Content="上电启动"
+                  Command="{Binding StartSlotCommand}"
+                  Background="#0284C7"
+                  Foreground="#FFFFFF"
+                  HorizontalAlignment="Stretch"
+                  HorizontalContentAlignment="Center" />
+          <Button Content="断电中止"
+                  Command="{Binding AbortSlotCommand}"
+                  Background="#475569"
+                  Foreground="#FFFFFF"
+                  HorizontalAlignment="Stretch"
+                  HorizontalContentAlignment="Center" />
+          <Button Content="排障解锁"
+                  Command="{Binding UnlockSlotCommand}"
+                  Background="#B45309"
+                  Foreground="#FFFFFF"
+                  HorizontalAlignment="Stretch"
+                  HorizontalContentAlignment="Center" />
+        </UniformGrid>
+
+        <TextBlock Text="实时采样通道读数"
+                   FontSize="12"
+                   FontWeight="SemiBold"
+                   Foreground="#CBD5E1"
+                   Margin="0,4,0,0" />
+
+        <ItemsControl ItemsSource="{Binding Channels}">
+          <ItemsControl.ItemTemplate>
+            <DataTemplate x:DataType="vm:AgingChannelRowViewModel">
+              <Border Background="#0F172A"
+                      CornerRadius="4"
+                      Padding="8,6"
+                      Margin="0,0,0,4">
+                <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="10">
+                  <TextBlock Text="{Binding ItemId}"
+                             Foreground="#E2E8F0"
+                             FontWeight="Medium"
+                             VerticalAlignment="Center" />
+                  <TextBlock Grid.Column="1"
+                             Text="{Binding ValueText}"
+                             Foreground="#38BDF8"
+                             FontWeight="Bold"
+                             VerticalAlignment="Center" />
+                  <Border Grid.Column="2"
+                          Background="{Binding StatusBrush}"
+                          CornerRadius="3"
+                          Padding="6,2">
+                    <TextBlock Text="{Binding StatusText}"
+                               FontSize="11"
+                               Foreground="#FFFFFF" />
+                  </Border>
+                </Grid>
+              </Border>
+            </DataTemplate>
+          </ItemsControl.ItemTemplate>
+        </ItemsControl>
+
+        <TextBlock Text="虚拟柜现场故障注入演练"
+                   FontSize="12"
+                   FontWeight="SemiBold"
+                   Foreground="#CBD5E1"
+                   Margin="0,4,0,0" />
+
+        <UniformGrid Columns="2" RowSpacing="6" ColumnSpacing="6">
+          <Button Content="恢复额定波形"
+                  Command="{Binding Drills.RestoreNominalCommand}"
+                  HorizontalAlignment="Stretch"
+                  HorizontalContentAlignment="Center" />
+          <Button Content="软过流 (防抖)"
+                  Command="{Binding Drills.InjectSoftOvercurrentCommand}"
+                  HorizontalAlignment="Stretch"
+                  HorizontalContentAlignment="Center" />
+          <Button Content="硬短路 (0ms瞬断)"
+                  Command="{Binding Drills.InjectHardShortCircuitCommand}"
+                  HorizontalAlignment="Stretch"
+                  HorizontalContentAlignment="Center" />
+          <Button Content="传感器断线 (NaN)"
+                  Command="{Binding Drills.InjectSensorBreakCommand}"
+                  HorizontalAlignment="Stretch"
+                  HorizontalContentAlignment="Center" />
+          <Button Content="切换RS485掉线"
+                  Command="{Binding Drills.ToggleSilenceCommand}"
+                  HorizontalAlignment="Stretch"
+                  HorizontalContentAlignment="Center" />
+          <Button Content="预埋触点粘连"
+                  Command="{Binding Drills.InjectContactorWeldCommand}"
+                  Background="#7F1D1D"
+                  Foreground="#FFFFFF"
+                  HorizontalAlignment="Stretch"
+                  HorizontalContentAlignment="Center" />
+        </UniformGrid>
+      </StackPanel>
+    </ScrollViewer>
+  </Border>
+</UserControl>

@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <RootNamespace>Nancy.Host.Desktop</RootNamespace>
+    <BuiltInComInteropSupport>true</BuiltInComInteropSupport>
+    <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Avalonia" Version="11.3.24" />
+    <PackageReference Include="Avalonia.Desktop" Version="11.3.24" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="11.3.24" />
+    <PackageReference Include="Avalonia.Fonts.Inter" Version="11.3.24" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\Core\Nancy.Core.Abstractions\Nancy.Core.Abstractions.csproj" />
+    <ProjectReference Include="..\..\Core\Nancy.Core.Application\Nancy.Core.Application.csproj" />
+    <ProjectReference Include="..\..\Core\Nancy.Core.Domain\Nancy.Core.Domain.csproj" />
+    <ProjectReference Include="..\..\Core\Nancy.Core.Kernel\Nancy.Core.Kernel.csproj" />
+    <ProjectReference Include="..\..\Plugins\Nancy.Plugins.Scheduler\Nancy.Plugins.Scheduler.csproj" />
+    <ProjectReference Include="..\..\Plugins\Nancy.Plugins.Simulation\Nancy.Plugins.Simulation.csproj" />
+    <ProjectReference Include="..\..\Plugins\Nancy.Plugins.Storage\Nancy.Plugins.Storage.csproj" />
+  </ItemGroup>
+
+</Project>

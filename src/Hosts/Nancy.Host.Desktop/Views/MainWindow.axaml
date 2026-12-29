@@ -1,0 +1,107 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:Nancy.Host.Desktop.ViewModels"
+        xmlns:views="using:Nancy.Host.Desktop.Views"
+        x:Class="Nancy.Host.Desktop.Views.MainWindow"
+        x:DataType="vm:MainWindowViewModel"
+        Title="Nancy 工业老化柜监控上位机"
+        Width="1360"
+        Height="860"
+        MinWidth="1080"
+        MinHeight="700"
+        Background="#0F172A">
+  <Grid RowDefinitions="Auto,*,185" Margin="12" RowSpacing="10">
+    <!-- 顶部整柜态势与全局控制栏 -->
+    <Border Grid.Row="0"
+            Background="#1E293B"
+            BorderBrush="#334155"
+            BorderThickness="1"
+            CornerRadius="6"
+            Padding="14,10">
+      <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="16">
+        <StackPanel Spacing="4" VerticalAlignment="Center">
+          <TextBlock Text="NANCY 工业老化柜主控台"
+                     FontSize="18"
+                     FontWeight="Bold"
+                     Foreground="#F8FAFC" />
+          <Border Background="{Binding Summary.EmergencyBrush}"
+                  CornerRadius="4"
+                  Padding="8,3"
+                  HorizontalAlignment="Left">
+            <TextBlock Text="{Binding Summary.EmergencyStatusText}"
+                       FontSize="12"
+                       FontWeight="SemiBold"
+                       Foreground="#FFFFFF" />
+          </Border>
+        </StackPanel>
+
+        <UniformGrid Grid.Column="1" Columns="6" ColumnSpacing="8" VerticalAlignment="Center">
+          <Border Background="#0F172A" CornerRadius="4" Padding="8,6">
+            <StackPanel>
+              <TextBlock Text="运行中" FontSize="11" Foreground="#94A3B8" />
+              <TextBlock Text="{Binding Summary.RunningCount}" FontSize="18" FontWeight="Bold" Foreground="#38BDF8" />
+            </StackPanel>
+          </Border>
+          <Border Background="#0F172A" CornerRadius="4" Padding="8,6">
+            <StackPanel>
+              <TextBlock Text="老化合格" FontSize="11" Foreground="#94A3B8" />
+              <TextBlock Text="{Binding Summary.PassedCount}" FontSize="18" FontWeight="Bold" Foreground="#4ADE80" />
+            </StackPanel>
+          </Border>
+          <Border Background="#0F172A" CornerRadius="4" Padding="8,6">
+            <StackPanel>
+              <TextBlock Text="产品不良" FontSize="11" Foreground="#94A3B8" />
+              <TextBlock Text="{Binding Summary.FailedCount}" FontSize="18" FontWeight="Bold" Foreground="#F87171" />
+            </StackPanel>
+          </Border>
+          <Border Background="#0F172A" CornerRadius="4" Padding="8,6">
+            <StackPanel>
+              <TextBlock Text="设备故障" FontSize="11" Foreground="#94A3B8" />
+              <TextBlock Text="{Binding Summary.DeviceFaultCount}" FontSize="18" FontWeight="Bold" Foreground="#FBBF24" />
+            </StackPanel>
+          </Border>
+          <Border Background="#0F172A" CornerRadius="4" Padding="8,6">
+            <StackPanel>
+              <TextBlock Text="硬件锁死" FontSize="11" Foreground="#94A3B8" />
+              <TextBlock Text="{Binding Summary.LockedCount}" FontSize="18" FontWeight="Bold" Foreground="#EF4444" />
+            </StackPanel>
+          </Border>
+          <Border Background="#0F172A" CornerRadius="4" Padding="8,6">
+            <StackPanel>
+              <TextBlock Text="待续跑存档" FontSize="11" Foreground="#94A3B8" />
+              <TextBlock Text="{Binding Summary.PendingCheckpointCount}" FontSize="18" FontWeight="Bold" Foreground="#C084FC" />
+            </StackPanel>
+          </Border>
+        </UniformGrid>
+
+        <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+          <Button Content="一键续跑恢复"
+                  Command="{Binding RecoverCheckpointsCommand}"
+                  Background="#7C3AED"
+                  Foreground="#FFFFFF" />
+          <Button Content="批量上电启动"
+                  Command="{Binding StartAllIdleCommand}"
+                  Background="#0284C7"
+                  Foreground="#FFFFFF" />
+          <Button Content="整柜断电中止"
+                  Command="{Binding StopAllRunningCommand}"
+                  Background="#475569"
+                  Foreground="#FFFFFF" />
+          <Button Content="复位总接触器"
+                  Command="{Binding ResetEmergencyBreakerCommand}"
+                  Background="#991B1B"
+                  Foreground="#FFFFFF" />
+        </StackPanel>
+      </Grid>
+    </Border>
+
+    <!-- 中部工位矩阵与单工位检视面板 -->
+    <Grid Grid.Row="1" ColumnDefinitions="*,370" ColumnSpacing="10">
+      <views:SlotMatrixView Grid.Column="0" DataContext="{Binding}" />
+      <views:SlotInspectorView Grid.Column="1" DataContext="{Binding Inspector}" />
+    </Grid>
+
+    <!-- 底部实时告警事件栏 -->
+    <views:AlarmFeedView Grid.Row="2" DataContext="{Binding AlarmFeed}" />
+  </Grid>
+</Window>
