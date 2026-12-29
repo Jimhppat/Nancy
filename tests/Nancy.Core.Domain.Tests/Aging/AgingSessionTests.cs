@@ -143,4 +143,36 @@ public sealed class AgingSessionTests
         Assert.Equal(BaseTime.AddSeconds(12), session.CompletedAt);
         Assert.Throws<InvalidOperationException>(() => session.TryComplete(BaseTime.AddSeconds(60)));
     }
+
+    // 验证按整数索引采样与状态快照拷贝正确性
+    [Fact]
+    public void IndexedSampling_ShouldRecordAndCopyItemStatusesAccurately()
+    {
+        var spec = new AgingSpecification(
+            TimeSpan.FromSeconds(60),
+            [
+                new TestItemRule("Voltage", 4.8, 5.2, TimeSpan.FromSeconds(5)),
+                new TestItemRule("Current", 0.5, 2.0, TimeSpan.FromSeconds(5))
+            ]);
+
+        Assert.True(spec.TryGetItemIndex("current", out var currentIndex));
+        Assert.Equal(1, currentIndex);
+
+        var session = new AgingSession("DUT-006", spec);
+        session.Start(BaseTime);
+
+        session.RecordSample(0, 5.05, BaseTime.AddSeconds(2));
+        session.RecordSample(currentIndex, 2.5, BaseTime.AddSeconds(3));
+
+        var statuses = new AgingItemStatus[2];
+        Assert.Equal(2, session.CopyItemStatuses(statuses));
+
+        Assert.Equal(5.05, statuses[0].LastValue);
+        Assert.True(statuses[0].HasPassedSample);
+        Assert.False(statuses[0].HasActiveFailure);
+
+        Assert.Equal(2.5, statuses[1].LastValue);
+        Assert.False(statuses[1].HasPassedSample);
+        Assert.True(statuses[1].HasActiveFailure);
+    }
 }

@@ -1,7 +1,7 @@
 namespace Nancy.Core.Domain.Aging;
 
-// 单次测试项采样数值与时间戳记录
-public sealed class TestSample
+// 单次测试项采样数值与时间戳值对象
+public readonly record struct TestSample
 {
     // 构建采样记录并校验测试项标识非空
     public TestSample(string itemId, double value, DateTimeOffset sampledAt)

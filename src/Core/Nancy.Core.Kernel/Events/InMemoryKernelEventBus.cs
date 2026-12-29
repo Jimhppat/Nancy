@@ -17,7 +17,7 @@ public sealed class InMemoryKernelEventBus : IKernelEventBus, IDisposable
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
 
-        if (kernelEvent is null)
+        if (!typeof(TEvent).IsValueType && kernelEvent is null)
         {
             throw new ArgumentNullException(nameof(kernelEvent));
         }

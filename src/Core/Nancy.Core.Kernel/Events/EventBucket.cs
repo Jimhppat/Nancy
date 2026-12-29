@@ -35,18 +35,36 @@ internal sealed class EventBucket<TEvent> : IEventBucket
     }
 
     // 基于只读快照无锁顺序派发异步事件
-    public async ValueTask PublishAsync(TEvent kernelEvent, CancellationToken cancellationToken)
+    public ValueTask PublishAsync(TEvent kernelEvent, CancellationToken cancellationToken)
     {
         var snapshot = Volatile.Read(ref _entries);
-        if (snapshot.Length == 0)
-        {
-            return;
-        }
-
-        foreach (var entry in snapshot)
+        for (var index = 0; index < snapshot.Length; index++)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            await entry.Handler(kernelEvent, cancellationToken).ConfigureAwait(false);
+            var pending = snapshot[index].Handler(kernelEvent, cancellationToken);
+            if (!pending.IsCompletedSuccessfully)
+            {
+                return AwaitRemainingAsync(pending, snapshot, index + 1, kernelEvent, cancellationToken);
+            }
+        }
+
+        return ValueTask.CompletedTask;
+    }
+
+    // 遇到挂起处理器时顺序等待后续全部订阅项
+    private static async ValueTask AwaitRemainingAsync(
+        ValueTask pending,
+        HandlerEntry[] snapshot,
+        int nextIndex,
+        TEvent kernelEvent,
+        CancellationToken cancellationToken)
+    {
+        await pending.ConfigureAwait(false);
+
+        for (var index = nextIndex; index < snapshot.Length; index++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            await snapshot[index].Handler(kernelEvent, cancellationToken).ConfigureAwait(false);
         }
     }
 

@@ -3,7 +3,9 @@ namespace Nancy.Core.Domain.Aging;
 // 被测产品单次老化过程状态与判定聚合根
 public sealed class AgingSession
 {
-    private readonly Dictionary<string, ItemEvaluationTracker> _trackers;
+    private readonly ItemEvaluationTracker[] _trackers;
+    private int _verifiedItemCount;
+    private int _activeFailureCount;
 
     // 绑定被测产品标识与老化测试规格
     public AgingSession(string productId, AgingSpecification specification)
@@ -14,13 +16,12 @@ public sealed class AgingSession
         ProductId = productId.Trim();
         Specification = specification;
         State = AgingState.Pending;
-        _trackers = new Dictionary<string, ItemEvaluationTracker>(
-            specification.Rules.Count,
-            StringComparer.OrdinalIgnoreCase);
 
-        foreach (var rule in specification.Rules)
+        var rules = specification.Rules;
+        _trackers = new ItemEvaluationTracker[rules.Count];
+        for (var index = 0; index < rules.Count; index++)
         {
-            _trackers[rule.ItemId] = new ItemEvaluationTracker(rule);
+            _trackers[index] = new ItemEvaluationTracker(index, rules[index]);
         }
     }
 
@@ -36,9 +37,9 @@ public sealed class AgingSession
 
     public AgingFailureInfo? Failure { get; private set; }
 
-    public bool HasActiveFailure => _trackers.Values.Any(item => item.HasActiveFailure);
+    public bool HasActiveFailure => _activeFailureCount > 0;
 
-    public bool AreAllItemsVerified => _trackers.Values.All(item => item.HasPassedSample);
+    public bool AreAllItemsVerified => _verifiedItemCount == _trackers.Length;
 
     // 启动产品老化计时并转入运行态
     public void Start(DateTimeOffset startedAt)
@@ -47,36 +48,84 @@ public sealed class AgingSession
         StartedAt = startedAt;
     }
 
-    // 录入单次采样并执行连续不良防抖判定
-    public AgingState RecordSample(TestSample sample)
+    // 按测试项标识录入单次采样并执行防抖判定
+    public AgingState RecordSample(in TestSample sample)
     {
-        ArgumentNullException.ThrowIfNull(sample);
         EnsureRunning();
 
-        if (sample.SampledAt < StartedAt!.Value)
+        if (string.IsNullOrWhiteSpace(sample.ItemId))
         {
-            throw new ArgumentOutOfRangeException(
-                nameof(sample),
-                "Sample timestamp cannot precede session start time.");
+            throw new ArgumentException("Sample ItemId cannot be empty.", nameof(sample));
         }
 
-        if (!_trackers.TryGetValue(sample.ItemId, out var tracker))
+        if (!Specification.TryGetItemIndex(sample.ItemId, out var itemIndex))
         {
             throw new ArgumentException(
                 $"Test item '{sample.ItemId}' is not defined in specification.",
                 nameof(sample));
         }
 
-        var failure = tracker.Evaluate(sample);
+        return RecordSample(itemIndex, sample.Value, sample.SampledAt);
+    }
+
+    // 按测试项索引零分配录入采样并执行防抖判定
+    public AgingState RecordSample(int itemIndex, double value, DateTimeOffset sampledAt)
+    {
+        EnsureRunning();
+
+        if ((uint)itemIndex >= (uint)_trackers.Length)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(itemIndex),
+                $"Test item index '{itemIndex}' is out of specification bounds.");
+        }
+
+        if (sampledAt < StartedAt!.Value)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(sampledAt),
+                "Sample timestamp cannot precede session start time.");
+        }
+
+        var tracker = _trackers[itemIndex];
+        var hadPassed = tracker.HasPassedSample;
+        var hadFailure = tracker.HasActiveFailure;
+
+        var failure = tracker.Evaluate(value, sampledAt);
+        UpdateCounters(hadPassed, tracker.HasPassedSample, hadFailure, tracker.HasActiveFailure);
+
         if (failure is null)
         {
             return State;
         }
 
         Failure = failure;
-        CompletedAt = sample.SampledAt;
+        CompletedAt = sampledAt;
         TransitionTo(AgingState.Failed);
         return State;
+    }
+
+    // 按测试项索引读取当前单项判定状态快照
+    public AgingItemStatus GetItemStatus(int itemIndex)
+    {
+        if ((uint)itemIndex >= (uint)_trackers.Length)
+        {
+            throw new ArgumentOutOfRangeException(nameof(itemIndex));
+        }
+
+        return _trackers[itemIndex].ToStatus();
+    }
+
+    // 将各测试项状态快照批量拷贝至预分配缓冲区
+    public int CopyItemStatuses(Span<AgingItemStatus> destination)
+    {
+        var count = Math.Min(_trackers.Length, destination.Length);
+        for (var index = 0; index < count; index++)
+        {
+            destination[index] = _trackers[index].ToStatus();
+        }
+
+        return count;
     }
 
     // 校验时长与全项达标条件以结算合格状态
@@ -116,6 +165,24 @@ public sealed class AgingSession
         CompletedAt = abortedAt;
     }
 
+    // 增量同步已验证项与活跃不良项统计计数
+    private void UpdateCounters(bool hadPassed, bool nowPassed, bool hadFailure, bool nowFailure)
+    {
+        if (!hadPassed && nowPassed)
+        {
+            _verifiedItemCount++;
+        }
+
+        if (!hadFailure && nowFailure)
+        {
+            _activeFailureCount++;
+        }
+        else if (hadFailure && !nowFailure)
+        {
+            _activeFailureCount--;
+        }
+    }
+
     // 校验当前会话必须处于运行状态
     private void EnsureRunning()
     {
@@ -136,7 +203,7 @@ public sealed class AgingSession
                 "EvaluatedAt cannot precede session start time.");
         }
 
-        foreach (var tracker in _trackers.Values)
+        foreach (var tracker in _trackers)
         {
             if (tracker.LastSampledAt.HasValue && evaluatedAt < tracker.LastSampledAt.Value)
             {

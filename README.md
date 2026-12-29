@@ -15,7 +15,7 @@
 - **应用与端口层（`Nancy.Core.Application`）**：引用 `Domain` 与 `Abstractions`，定义六边形输入/输出业务端口（Ports）并编排业务用例流程。
 - **微内核契约层（`Nancy.Core.Abstractions`）**：零依赖，定义插件生命周期契约、内核上下文及服务/事件总线抽象。
 - **微内核引擎层（`Nancy.Core.Kernel`）**：仅依赖 `Abstractions`，负责插件注册、依赖拓扑解析、生命周期状态机编排与内核通信，与具体业务完全解耦。
-- **外围解耦原则**：未来的前端界面（驱动适配器）与硬件设备库（被驱动适配器）均独立于核心之外，仅通过抽象端口与微内核接入。
+- **外围解耦与端口衔接约定**：业务输入/输出端口统一定义在 `Nancy.Core.Application`；被驱动适配器插件在 `InitializeAsync` 中将输出端口实现注册至 `IServiceRegistry`，`AgingApplicationPlugin` 按拓扑顺序解析输出端口并注册三大输入端口供外围驱动适配器消费。
 
 ## 目录结构
 
@@ -27,10 +27,11 @@ Nancy/
 ├── src/
 │   └── Core/
 │       ├── Nancy.Core.Domain/           # 核心领域模型与业务规则（零依赖）
-│       ├── Nancy.Core.Application/      # 六边形业务端口 (Ports) 与用例编排
+│       ├── Nancy.Core.Application/      # 六边形业务端口 (Ports) 与零分配用例编排
 │       ├── Nancy.Core.Abstractions/     # 纯微内核插件与通信契约（零依赖）
 │       └── Nancy.Core.Kernel/           # 纯微内核引擎实现
 └── tests/
+    ├── Nancy.Core.Application.Tests/    # 应用层端口编排、微内核装配与 0GC 验证测试
     ├── Nancy.Core.Domain.Tests/         # 老化领域业务规则单元测试
     └── Nancy.Core.Kernel.Tests/         # 微内核单元与集成测试
 ```
