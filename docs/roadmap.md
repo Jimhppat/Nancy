@@ -41,6 +41,13 @@
 - [x] `Nancy.Plugins.Simulation`：定长预分配虚拟老化柜状态 `SimulatedCabinetState`（支持过流、短路、断线 `NaN`、静默失联与触点粘连故障注入）、被驱动电源插件 `SimulatedPowerPlugin` 与 0GC 批量采集插件 `SimulatedDaqPlugin`
 - [x] `Nancy.Plugins.Tests`：5 项覆盖主文件损坏回退 `.bak`、五插件全自动闭环、跨重启磁盘检查点续跑与 500 轮 `ScanOnceAsync` 0GC 分配测试全部通过（全库共 139 项测试通过）
 
-## 阶段 6：宿主运行入口与上位机监控/真实通讯驱动接入（下一阶段）
+## 阶段 6：Avalonia MVVM 工业老化柜监控上位机宿主（已完成）
 
-- [ ] 构建微内核宿主启动程序与 Avalonia MVVM 工位实时监控界面（或真实 Modbus/串口硬件通讯适配器插件），直接对接现有输入/输出端口运行
+- [x] `Nancy.Host.Desktop/Mvvm` & `Runtime`：手写轻量 MVVM 基类、防重入 `AsyncRelayCommand`、`Dispatcher.UIThread` 调度器与五插件微内核宿主运行时 `AgingCabinetRuntime`
+- [x] `Nancy.Host.Desktop/ViewModels`：定长预分配工位卡片与通道行原地刷新、整柜汇总指标、一键掉电检查点续跑恢复、现场故障注入演练与 200 条上限告警日志流
+- [x] `Nancy.Host.Desktop/Views`：全量声明 `x:DataType` 编译绑定的工控暗色主控台视图（`MainWindow`、`SlotMatrixView`、`SlotInspectorView`、`AlarmFeedView`），`*.axaml.cs` 零业务逻辑
+- [x] `Nancy.Host.Desktop.Tests`：4 项覆盖单工位采样与触点粘连总急停解锁、重启检查点一键续跑、告警上限防泄漏及 `Avalonia.Headless.XUnit` 主窗口渲染批量启停测试全部通过（全库共 143 项测试通过）
+
+## 阶段 7：真实工控硬件通讯驱动插件接入（下一阶段）
+
+- [ ] 实现真实老化电源/采集仪硬件通讯适配器插件（如 Modbus RTU/TCP 或串口协议插件），在不改动核心层与上位机视图的前提下可插拔替换仿真插件接入实机

@@ -2,7 +2,7 @@
 
 ## 1. 工程与依赖关系
 
-当前解决方案 `Nancy.Kernel.slnx` 包含 4 个核心类库、3 个外围适配器插件类库与 4 个测试工程，统一通过根目录 `Directory.Build.props` 锁定 `net10.0`、`C# 14` 与 `Nullable`：
+当前解决方案 `Nancy.Kernel.slnx` 包含 4 个核心类库、3 个外围适配器插件类库、1 个 Avalonia MVVM 桌面宿主程序与 5 个测试工程，统一通过根目录 `Directory.Build.props` 锁定 `net10.0`、`C# 14` 与 `Nullable`：
 
 ```mermaid
 flowchart TD
@@ -16,6 +16,12 @@ flowchart TD
     Simulation["Nancy.Plugins.Simulation"] --> Application
     Simulation --> Domain
     Simulation --> Abstractions
+    HostDesktop["Nancy.Host.Desktop"] --> Kernel
+    HostDesktop --> Application
+    HostDesktop --> Storage
+    HostDesktop --> Scheduler
+    HostDesktop --> Simulation
+    HostDesktopTests["Nancy.Host.Desktop.Tests"] --> HostDesktop
     PluginsTests["Nancy.Plugins.Tests"] --> Storage
     PluginsTests --> Scheduler
     PluginsTests --> Simulation
@@ -33,7 +39,8 @@ flowchart TD
 - **`Nancy.Plugins.Storage`**：已实现本地物理刷盘双代备份检查点存储与追加式 JSONL 终态结果归档插件（引用 `Nancy.Core.Application` 与 `Nancy.Core.Abstractions`）。
 - **`Nancy.Plugins.Scheduler`**：已实现基于双 `PeriodicTimer` 的后台看门狗巡检与周期检查点落盘调度插件（引用 `Nancy.Core.Application` 与 `Nancy.Core.Abstractions`）。
 - **`Nancy.Plugins.Simulation`**：已实现拆分为被驱动电源/总急停插件与 0GC 批量采集驱动插件的虚拟老化柜仿真套件（引用 `Nancy.Core.Application`、`Nancy.Core.Domain` 与 `Nancy.Core.Abstractions`）。
-- **`Nancy.Core.Kernel.Tests`、`Nancy.Core.Domain.Tests`、`Nancy.Core.Application.Tests` & `Nancy.Plugins.Tests`**：`xUnit` 测试工程，共 139 项测试覆盖微内核契约、工控安全保护边界、掉电恢复闭环及全链路 0GC 热路径。
+- **`Nancy.Host.Desktop`**：已实现基于 Avalonia MVVM 与 `x:DataType` 编译绑定的工业老化柜监控上位机宿主，装配微内核与五大插件并提供定长工位矩阵、一键断点续跑、现场故障演练及环形上限告警流。
+- **`Nancy.Core.Kernel.Tests`、`Nancy.Core.Domain.Tests`、`Nancy.Core.Application.Tests`、`Nancy.Plugins.Tests` & `Nancy.Host.Desktop.Tests`**：`xUnit` 与 `Avalonia.Headless.XUnit` 测试工程，共 143 项测试覆盖微内核契约、工控安全保护、掉电恢复、全链路 0GC 热路径及无头主窗口渲染交互。
 
 ## 2. 已落地模块：`Nancy.Core.Abstractions`
 
@@ -82,3 +89,10 @@ flowchart TD
 - **`SimulatedChannelConfig`、`ISimulatedCabinetController`、`ISimulatedDaqScanner` & `SimulatedDaqCycleFaultEvent`**：定义定长通道标称值/纹波/故障覆写值结构、运行时故障注入接口、零分配单帧扫描接口及采集周期异常事件。
 - **`SimulatedCabinetState`**：开机按固定工位与测试项容量一次性预分配二维通道数组，实现 `IAgingSlotPowerPort` 与 `ISimulatedCabinetController`，支持确定性零分配三角波纹波生成，以及过流、短路、传感器断线（`NaN`）、通信静默失联与继电器触点粘连分闸失败等故障注入。
 - **`SimulatedPowerPlugin` & `SimulatedDaqPlugin`**：按有向无环拓扑拆分为被驱动电源插件（`nancy.aging.simulation.power`）与驱动采集插件（`nancy.aging.simulation.daq`，依赖电源与应用插件），确保逆序停机时采集先停、应用层断电收尾、底层电源最后卸载；`SimulatedDaqPlugin` 复用预分配 `_slotSnapshots` 与 `_sampleBatch` 缓冲实现全链路 0GC `ScanOnceAsync` 扫描及可选 `PeriodicTimer` 自动采集。
+
+## 9. 已落地模块：`Nancy.Host.Desktop`
+
+- **`Mvvm/ObservableObject`、`RelayCommand`、`AsyncRelayCommand`、`IUiDispatcher` & `AvaloniaUiDispatcher`**：零额外第三方包的轻量 MVVM 基础设施，提供相等性守卫属性通知、防重入取消令牌传播异步命令，以及统一经由 `Dispatcher.UIThread` 执行的跨线程界面更新调度器。
+- **`Runtime/AgingCabinetHostOptions`、`AgingCabinetRuntime` & `DesktopHostLifetimeCoordinator`**：统一装配 `KernelEngine` 与存储、虚拟电源、老化应用、虚拟采集、后台调度五大插件，初始化电压/电流/温度三通道额定波形，并在窗口关闭事件中拦截执行异步安全断电与检查点落盘清理。
+- **`ViewModels/`**：`AgingStatusPalette` 提供不可变静态画刷单例避免高频分配；`MainWindowViewModel` 开机一次性预分配定长 `AgingSlotCardViewModel[]` 与快照复用缓冲，通过节流 `PeriodicTimer` 原地刷新 `CabinetSummaryViewModel`、`SlotInspectorViewModel`（含三通道 `AgingChannelRowViewModel` 与 `SlotFaultDrillViewModel` 现场故障注入）和 `CabinetBatchOperations`；`AlarmFeedViewModel` 订阅微内核状态/故障事件并严格按 200 条环形上限淘汰旧日志，防止长周期运行内存泄漏。
+- **`Views/MainWindow`、`SlotMatrixView`、`SlotInspectorView`、`AlarmFeedView` & `App`**：工程级启用 `<AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>` 且全部 AXAML 显式声明 `x:DataType` 编译绑定，所有 `*.axaml.cs` 代码隐藏文件保持零业务逻辑。
