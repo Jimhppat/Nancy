@@ -1,11 +1,10 @@
 using System.Collections.Concurrent;
 using Nancy.Core.Application.Aging.Models;
-using Nancy.Core.Domain.Aging;
 
 namespace Nancy.Core.Application.Aging.Services;
 
 // 线程安全工位上下文索引与有序快照注册表
-internal sealed class AgingSlotRegistry : IDisposable
+internal sealed class AgingSlotRegistry : IDisposable, IAsyncDisposable
 {
     private readonly ConcurrentDictionary<int, AgingSlotContext> _slotMap = new();
     private readonly Lock _tableSync = new();
@@ -83,6 +82,18 @@ internal sealed class AgingSlotRegistry : IDisposable
         }
 
         return written;
+    }
+
+    // 异步等待各工位收尾后释放全部上下文资源
+    public async ValueTask DisposeAsync()
+    {
+        foreach (var slot in _slotMap.Values)
+        {
+            await slot.DisposeAsync().ConfigureAwait(false);
+        }
+
+        _slotMap.Clear();
+        Volatile.Write(ref _orderedSlots, []);
     }
 
     // 释放全部工位上下文并清空快照索引表

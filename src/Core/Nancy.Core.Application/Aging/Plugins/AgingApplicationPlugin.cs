@@ -41,6 +41,7 @@ public sealed class AgingApplicationPlugin : IPlugin
             powerPort,
             resultSink,
             _timeProvider);
+        orchestrator.SetAcceptingSessions(false);
 
         context.Services.Register<IAgingControlPort>(orchestrator);
         context.Services.Register<IAgingSampleIngressPort>(orchestrator);
@@ -49,26 +50,33 @@ public sealed class AgingApplicationPlugin : IPlugin
         return Task.CompletedTask;
     }
 
-    // 启动老化应用编排插件
+    // 启动老化应用插件并开放新工位会话上电
     public Task StartAsync(CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        _orchestrator?.SetAcceptingSessions(true);
         return Task.CompletedTask;
     }
 
-    // 停机时中止全部运行中工位并执行断电保护
+    // 封闭新会话入口并中止运行中工位执行断电
     public Task StopAsync(CancellationToken cancellationToken = default)
     {
-        return _orchestrator is null
-            ? Task.CompletedTask
-            : _orchestrator.AbortAllRunningAsync(cancellationToken).AsTask();
+        if (_orchestrator is null)
+        {
+            return Task.CompletedTask;
+        }
+
+        _orchestrator.SetAcceptingSessions(false);
+        return _orchestrator.AbortAllRunningAsync(cancellationToken).AsTask();
     }
 
-    // 释放编排器持有的工位并发同步资源
-    public ValueTask DisposeAsync()
+    // 异步等待工位收尾并释放编排器并发资源
+    public async ValueTask DisposeAsync()
     {
-        _orchestrator?.Dispose();
-        _orchestrator = null;
-        return ValueTask.CompletedTask;
+        var orchestrator = Interlocked.Exchange(ref _orchestrator, null);
+        if (orchestrator is not null)
+        {
+            await orchestrator.DisposeAsync().ConfigureAwait(false);
+        }
     }
 }

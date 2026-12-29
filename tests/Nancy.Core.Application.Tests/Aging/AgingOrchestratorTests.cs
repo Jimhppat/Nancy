@@ -165,9 +165,37 @@ public sealed class AgingOrchestratorTests
         using var faultySub = eventBus.Subscribe<AgingSessionStateChangedEvent>((_, _) =>
             throw new InvalidOperationException("Subscriber fault."));
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+        await Assert.ThrowsAsync<AggregateException>(() =>
             orchestrator.StartSessionAsync(3, "DUT-ROLLBACK", spec).AsTask());
         Assert.False(powerPort.IsPowered(3));
+    }
+
+    // 验证采集时钟超前宿主机时结算与中止安全
+    [Fact]
+    public async Task HardwareClockAheadOfHost_ShouldNotCrashSettleOrEmergencyAbort()
+    {
+        using var eventBus = new InMemoryKernelEventBus();
+        var powerPort = new FakeSlotPowerPort();
+        var resultSink = new FakeResultSinkPort();
+        var hostClock = new ManualTimeProvider(BaseTime);
+
+        await using var orchestrator = new AgingOrchestrator(eventBus, powerPort, resultSink, hostClock);
+        var spec = new AgingSpecification(
+            TimeSpan.FromSeconds(60),
+            [new TestItemRule("Voltage", 4.8, 5.2, TimeSpan.FromSeconds(5))]);
+
+        await orchestrator.StartSessionAsync(0, "DUT-SKEW", spec);
+
+        // 模拟采集卡晶振时间比宿主机时钟快200毫秒
+        var skewedSampleTime = hostClock.GetUtcNow().AddMilliseconds(200);
+        await orchestrator.IngestSampleAsync(new AgingSamplePoint(0, 0, 5.0, skewedSampleTime));
+
+        Assert.Equal(0, await orchestrator.SettleDueSessionsAsync());
+        Assert.False(await orchestrator.TrySettleSlotAsync(0));
+
+        await orchestrator.AbortSessionAsync(0);
+        Assert.False(powerPort.IsPowered(0));
+        Assert.Equal(skewedSampleTime, resultSink.Results[0].CompletedAt);
     }
 
     // 验证批量采样中途不良断电后续跑其余采样

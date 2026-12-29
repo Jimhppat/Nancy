@@ -33,6 +33,8 @@ public sealed class AgingSession
 
     public DateTimeOffset? StartedAt { get; private set; }
 
+    public DateTimeOffset? LastSampledAt { get; private set; }
+
     public DateTimeOffset? CompletedAt { get; private set; }
 
     public AgingFailureInfo? Failure { get; private set; }
@@ -92,6 +94,7 @@ public sealed class AgingSession
         var hadFailure = tracker.HasActiveFailure;
 
         var failure = tracker.Evaluate(value, sampledAt);
+        UpdateLatestSampleTimestamp(sampledAt);
         UpdateCounters(hadPassed, tracker.HasPassedSample, hadFailure, tracker.HasActiveFailure);
 
         if (failure is null)
@@ -132,7 +135,7 @@ public sealed class AgingSession
     public bool TryComplete(DateTimeOffset evaluatedAt)
     {
         EnsureRunning();
-        EnsureTimestampNotBehind(evaluatedAt);
+        EnsureTimestampNotBehind(evaluatedAt, nameof(evaluatedAt));
 
         var elapsed = evaluatedAt - StartedAt!.Value;
         if (elapsed < Specification.TargetDuration)
@@ -140,7 +143,7 @@ public sealed class AgingSession
             return false;
         }
 
-        // 未覆盖全部必测项或存在未恢复不良时禁判合格
+        // 漏采必测项或存在活跃不良时禁判合格
         if (!AreAllItemsVerified || HasActiveFailure)
         {
             return false;
@@ -154,15 +157,24 @@ public sealed class AgingSession
     // 人工或外部中止当前老化测试会话
     public void Abort(DateTimeOffset abortedAt)
     {
-        if (StartedAt.HasValue && abortedAt < StartedAt.Value)
+        EnsureTransitionAllowed(AgingState.Aborted);
+
+        if (StartedAt.HasValue)
         {
-            throw new ArgumentOutOfRangeException(
-                nameof(abortedAt),
-                "AbortedAt cannot precede session start time.");
+            EnsureTimestampNotBehind(abortedAt, nameof(abortedAt));
         }
 
         TransitionTo(AgingState.Aborted);
         CompletedAt = abortedAt;
+    }
+
+    // 更新会话全局最新采样时间戳水位线
+    private void UpdateLatestSampleTimestamp(DateTimeOffset sampledAt)
+    {
+        if (!LastSampledAt.HasValue || sampledAt > LastSampledAt.Value)
+        {
+            LastSampledAt = sampledAt;
+        }
     }
 
     // 增量同步已验证项与活跃不良项统计计数
@@ -193,36 +205,38 @@ public sealed class AgingSession
         }
     }
 
-    // 校验结算时间不得早于开始或最新采样时间
-    private void EnsureTimestampNotBehind(DateTimeOffset evaluatedAt)
+    // 校验结算或中止时间不早于开始与最新采样
+    private void EnsureTimestampNotBehind(DateTimeOffset timestamp, string paramName)
     {
-        if (evaluatedAt < StartedAt!.Value)
+        if (timestamp < StartedAt!.Value)
         {
             throw new ArgumentOutOfRangeException(
-                nameof(evaluatedAt),
-                "EvaluatedAt cannot precede session start time.");
+                paramName,
+                "Timestamp cannot precede session start time.");
         }
 
-        foreach (var tracker in _trackers)
+        if (LastSampledAt.HasValue && timestamp < LastSampledAt.Value)
         {
-            if (tracker.LastSampledAt.HasValue && evaluatedAt < tracker.LastSampledAt.Value)
-            {
-                throw new ArgumentOutOfRangeException(
-                    nameof(evaluatedAt),
-                    "EvaluatedAt cannot precede recorded sample timestamps.");
-            }
+            throw new ArgumentOutOfRangeException(
+                paramName,
+                "Timestamp cannot precede recorded sample timestamps.");
         }
     }
 
-    // 校验状态机流转规则并更新老化状态
-    private void TransitionTo(AgingState nextState)
+    // 校验当前状态允许跳转至目标状态
+    private void EnsureTransitionAllowed(AgingState nextState)
     {
         if (!State.CanTransitionTo(nextState))
         {
             throw new InvalidOperationException(
                 $"AgingSession '{ProductId}' cannot transition from '{State}' to '{nextState}'.");
         }
+    }
 
+    // 校验状态机流转规则并更新老化状态
+    private void TransitionTo(AgingState nextState)
+    {
+        EnsureTransitionAllowed(nextState);
         State = nextState;
     }
 }

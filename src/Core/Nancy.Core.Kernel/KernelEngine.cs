@@ -7,7 +7,7 @@ using Nancy.Core.Kernel.Services;
 
 namespace Nancy.Core.Kernel;
 
-// 微内核插件注册与生命周期编排引擎
+// 微内核插件注册、故障重建与生命周期编排引擎
 public sealed class KernelEngine : IAsyncDisposable
 {
     private readonly Lock _registrySync = new();
@@ -15,14 +15,14 @@ public sealed class KernelEngine : IAsyncDisposable
     private readonly List<PluginRegistration> _registrations = [];
     private readonly Dictionary<string, PluginRegistration> _registrationMap = new(StringComparer.OrdinalIgnoreCase);
     private readonly IDisposable? _ownedEventBus;
-    private readonly IPluginContext _pluginContext;
+    private readonly PluginStateCoordinator _coordinator;
 
     private IReadOnlyList<PluginRegistration>? _orderedRegistrations;
     private bool _hasBooted;
     private bool _isRunning;
     private int _disposed;
 
-    // 初始化内核引擎及服务与事件组件
+    // 初始化内核引擎及服务注册表与事件组件
     public KernelEngine(IServiceRegistry? services = null, IKernelEventBus? eventBus = null)
     {
         Services = services ?? new ServiceRegistry();
@@ -38,18 +38,18 @@ public sealed class KernelEngine : IAsyncDisposable
             EventBus = eventBus;
         }
 
-        _pluginContext = new PluginContext(Services, EventBus);
+        _coordinator = new PluginStateCoordinator(Services, EventBus);
     }
 
     public IServiceRegistry Services { get; }
 
     public IKernelEventBus EventBus { get; }
 
-    // 注册插件实例，启动后禁止动态追加
-    public void RegisterPlugin(IPlugin plugin)
+    // 通过工厂注册插件，启动后禁止动态追加
+    public void RegisterPlugin(Func<IPlugin> pluginFactory)
     {
         ThrowIfDisposed();
-        var registration = new PluginRegistration(plugin);
+        var registration = new PluginRegistration(pluginFactory);
 
         lock (_registrySync)
         {
@@ -70,20 +70,47 @@ public sealed class KernelEngine : IAsyncDisposable
         }
     }
 
+    // 销毁故障态插件实例并通过工厂重建至初始态
+    public async Task RebuildPluginAsync(
+        string pluginId,
+        CancellationToken cancellationToken = default)
+    {
+        ThrowIfDisposed();
+        ArgumentException.ThrowIfNullOrWhiteSpace(pluginId);
+
+        await _lifecycleGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+
+        try
+        {
+            ThrowIfDisposed();
+            var registration = GetRequiredRegistration(pluginId);
+
+            if (registration.State != PluginState.Faulted)
+            {
+                throw new InvalidOperationException(
+                    $"Plugin '{registration.Descriptor.Id}' must be in Faulted state to rebuild, but is '{registration.State}'.");
+            }
+
+            var errors = new List<Exception>();
+            await PluginLifecycleRunner
+                .DisposeSingleAsync(registration, _coordinator, errors)
+                .ConfigureAwait(false);
+
+            registration.RebuildFromFactory();
+            _orderedRegistrations = null;
+            PluginLifecycleRunner.ThrowIfErrors(errors);
+        }
+        finally
+        {
+            _lifecycleGate.Release();
+        }
+    }
+
     // 查询指定标识插件的当前运行状态
     public PluginState GetPluginState(string pluginId)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(pluginId);
-
-        lock (_registrySync)
-        {
-            if (_registrationMap.TryGetValue(pluginId.Trim(), out var registration))
-            {
-                return registration.State;
-            }
-        }
-
-        throw new KeyNotFoundException($"Plugin '{pluginId}' is not registered.");
+        return GetRequiredRegistration(pluginId).State;
     }
 
     // 获取全部已注册插件的只读元数据列表
@@ -113,8 +140,8 @@ public sealed class KernelEngine : IAsyncDisposable
             var ordered = EnsureOrderedRegistrations();
             EnsureNoFaultedPlugins(ordered);
 
-            await PluginLifecycleRunner.InitializeAllAsync(ordered, _pluginContext, cancellationToken).ConfigureAwait(false);
-            await PluginLifecycleRunner.StartAllWithRollbackAsync(ordered, cancellationToken).ConfigureAwait(false);
+            await PluginLifecycleRunner.InitializeAllAsync(ordered, _coordinator, cancellationToken).ConfigureAwait(false);
+            await PluginLifecycleRunner.StartAllWithRollbackAsync(ordered, _coordinator, cancellationToken).ConfigureAwait(false);
             _isRunning = true;
         }
         finally
@@ -140,7 +167,7 @@ public sealed class KernelEngine : IAsyncDisposable
             }
 
             var errors = await PluginLifecycleRunner
-                .StopRunningReverseAsync(_orderedRegistrations, cancellationToken)
+                .StopRunningReverseAsync(_orderedRegistrations, _coordinator, cancellationToken)
                 .ConfigureAwait(false);
             _isRunning = false;
             PluginLifecycleRunner.ThrowIfErrors(errors);
@@ -165,11 +192,13 @@ public sealed class KernelEngine : IAsyncDisposable
         {
             var targets = GetDisposalOrderSnapshot();
             var stopErrors = await PluginLifecycleRunner
-                .StopRunningReverseAsync(targets, CancellationToken.None)
+                .StopRunningReverseAsync(targets, _coordinator, CancellationToken.None)
                 .ConfigureAwait(false);
             _isRunning = false;
 
-            var disposeErrors = await PluginLifecycleRunner.DisposeAllReverseAsync(targets).ConfigureAwait(false);
+            var disposeErrors = await PluginLifecycleRunner
+                .DisposeAllReverseAsync(targets, _coordinator)
+                .ConfigureAwait(false);
             List<Exception> combined = [.. stopErrors, .. disposeErrors];
             PluginLifecycleRunner.ThrowIfErrors(combined);
         }
@@ -179,6 +208,20 @@ public sealed class KernelEngine : IAsyncDisposable
             _lifecycleGate.Release();
             _lifecycleGate.Dispose();
         }
+    }
+
+    // 按插件标识查找已注册容器，不存在则抛异常
+    private PluginRegistration GetRequiredRegistration(string pluginId)
+    {
+        lock (_registrySync)
+        {
+            if (_registrationMap.TryGetValue(pluginId.Trim(), out var registration))
+            {
+                return registration;
+            }
+        }
+
+        throw new KeyNotFoundException($"Plugin '{pluginId}' is not registered.");
     }
 
     // 冻结注册表并解析拓扑正序插件列表

@@ -40,19 +40,19 @@ public sealed class AgingApplicationPluginTests
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
-    // 验证微内核端口装配与停机自动断电保护
+    // 验证微内核端口装配、停机断电保护与重启恢复
     [Fact]
-    public async Task KernelBootAndShutdown_ShouldWirePortsAndSafelyPowerOffRunningSlots()
+    public async Task KernelBootStopAndRestart_ShouldWirePortsGateStartupAndPowerOffRunningSlots()
     {
         var powerPort = new FakeSlotPowerPort();
         var resultSink = new FakeResultSinkPort();
         var clock = new ManualTimeProvider(BaseTime);
 
         await using var engine = new KernelEngine();
-        engine.RegisterPlugin(new AgingApplicationPlugin(
+        engine.RegisterPlugin(() => new AgingApplicationPlugin(
             dependencies: ["nancy.aging.hardware.fake"],
             timeProvider: clock));
-        engine.RegisterPlugin(new FakeHardwareAdapterPlugin(powerPort, resultSink));
+        engine.RegisterPlugin(() => new FakeHardwareAdapterPlugin(powerPort, resultSink));
 
         await engine.StartAsync();
 
@@ -75,12 +75,20 @@ public sealed class AgingApplicationPluginTests
         Assert.False(powerPort.IsPowered(0));
         Assert.True(powerPort.IsPowered(1));
 
-        // 停机时应自动中止运行中工位并切断电源
+        // 停机时自动中止工位并封闭新会话入口
         await engine.StopAsync();
 
         Assert.False(powerPort.IsPowered(1));
         Assert.True(query.TryGetSlotSnapshot(1, out var slot1Snapshot));
         Assert.Equal(AgingState.Aborted, slot1Snapshot.State);
         Assert.Equal(2, resultSink.Results.Count);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            control.StartSessionAsync(2, "DUT-WHILE-STOPPED", spec).AsTask());
+
+        // 内核重启后应重新开放工位上电启动
+        await engine.StartAsync();
+        await control.StartSessionAsync(2, "DUT-RESTARTED", spec);
+        Assert.True(powerPort.IsPowered(2));
     }
 }

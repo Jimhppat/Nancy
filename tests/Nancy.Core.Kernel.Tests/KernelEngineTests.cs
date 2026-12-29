@@ -16,7 +16,7 @@ public sealed class KernelEngineTests
         public string Source { get; } = source;
     }
 
-    // 验证两阶段正序启动、服务共享与严格逆序停机销毁
+    // 验证两阶段正序启动与严格逆序停机销毁
     [Fact]
     public async Task StartStopAndDispose_ShouldFollowTwoPhaseAndReverseOrder()
     {
@@ -24,17 +24,24 @@ public sealed class KernelEngineTests
         string? resolvedClockSource = null;
 
         var engine = new KernelEngine();
-        var appPlugin = new RecordingPlugin(
+        IPluginContext? appContext = null;
+
+        engine.RegisterPlugin(() => new RecordingPlugin(
             "plugin.app",
             timeline,
             dependencies: ["plugin.driver"],
+            onInitialize: (ctx, _) =>
+            {
+                appContext = ctx;
+                return Task.CompletedTask;
+            },
             onStart: _ =>
             {
-                resolvedClockSource = engine.Services.ResolveRequired<ISharedClock>().Source;
+                resolvedClockSource = appContext!.Services.ResolveRequired<ISharedClock>().Source;
                 return Task.CompletedTask;
-            });
+            }));
 
-        var driverPlugin = new RecordingPlugin(
+        engine.RegisterPlugin(() => new RecordingPlugin(
             "plugin.driver",
             timeline,
             dependencies: ["plugin.core"],
@@ -42,13 +49,9 @@ public sealed class KernelEngineTests
             {
                 ctx.Services.Register<ISharedClock>(new FakeClock("driver-clock"));
                 return Task.CompletedTask;
-            });
+            }));
 
-        var corePlugin = new RecordingPlugin("plugin.core", timeline);
-
-        engine.RegisterPlugin(appPlugin);
-        engine.RegisterPlugin(driverPlugin);
-        engine.RegisterPlugin(corePlugin);
+        engine.RegisterPlugin(() => new RecordingPlugin("plugin.core", timeline));
 
         await engine.StartAsync();
         Assert.Equal("driver-clock", resolvedClockSource);
@@ -78,24 +81,20 @@ public sealed class KernelEngineTests
             timeline);
     }
 
-    // 验证中途启动失败时对已启动插件自动逆序回滚
+    // 验证中途启动失败时已启动插件自动逆序回滚
     [Fact]
     public async Task StartAsync_WhenMiddlePluginFails_ShouldRollbackStartedInReverse()
     {
         var timeline = new List<string>();
         await using var engine = new KernelEngine();
 
-        var first = new RecordingPlugin("plugin.first", timeline);
-        var second = new RecordingPlugin("plugin.second", timeline, ["plugin.first"]);
-        var failing = new RecordingPlugin(
+        engine.RegisterPlugin(() => new RecordingPlugin("plugin.first", timeline));
+        engine.RegisterPlugin(() => new RecordingPlugin("plugin.second", timeline, ["plugin.first"]));
+        engine.RegisterPlugin(() => new RecordingPlugin(
             "plugin.failing",
             timeline,
             ["plugin.second"],
-            onStart: _ => throw new InvalidOperationException("Simulated startup crash."));
-
-        engine.RegisterPlugin(first);
-        engine.RegisterPlugin(second);
-        engine.RegisterPlugin(failing);
+            onStart: _ => throw new InvalidOperationException("Simulated startup crash.")));
 
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => engine.StartAsync());
         Assert.Contains("Simulated startup crash", ex.Message);
@@ -120,19 +119,18 @@ public sealed class KernelEngineTests
         await Assert.ThrowsAsync<InvalidOperationException>(() => engine.StartAsync());
     }
 
-    // 验证正常停止后支持重新启动且启动后禁止新增注册
+    // 验证正常停止后可重启且启动后禁止新增注册
     [Fact]
     public async Task StopAndRestart_ShouldSucceed_AndLateRegistrationShouldThrow()
     {
         var timeline = new List<string>();
         await using var engine = new KernelEngine();
-        var plugin = new RecordingPlugin("plugin.alpha", timeline);
 
-        engine.RegisterPlugin(plugin);
+        engine.RegisterPlugin(() => new RecordingPlugin("plugin.alpha", timeline));
         await engine.StartAsync();
 
         Assert.Throws<InvalidOperationException>(() =>
-            engine.RegisterPlugin(new RecordingPlugin("plugin.late", timeline)));
+            engine.RegisterPlugin(() => new RecordingPlugin("plugin.late", timeline)));
 
         await engine.StopAsync();
         Assert.Equal(PluginState.Stopped, engine.GetPluginState("plugin.alpha"));

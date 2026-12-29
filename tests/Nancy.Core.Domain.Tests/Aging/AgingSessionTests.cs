@@ -34,7 +34,7 @@ public sealed class AgingSessionTests
             session.RecordSample(new TestSample("Voltage", 5.0, BaseTime.AddSeconds(14.5))));
         Assert.False(session.HasActiveFailure);
 
-        // 第二次独立短暂波动应重新从零计时而非累加前次4秒
+        // 第二次独立波动应从零重新计时而非累加前次
         Assert.Equal(
             AgingState.Running,
             session.RecordSample(new TestSample("Voltage", 4.3, BaseTime.AddSeconds(30))));
@@ -97,7 +97,7 @@ public sealed class AgingSessionTests
         Assert.Equal(TimeSpan.Zero, session.Failure?.ContinuousFailureDuration);
     }
 
-    // 验证漏采必测项或结束时刻仍处异常波动时拒绝判合格
+    // 验证漏采必测项或存在未恢复波动时禁判合格
     [Fact]
     public void TryComplete_MissingRequiredItemOrActiveFailure_ShouldRejectPass()
     {
@@ -127,9 +127,9 @@ public sealed class AgingSessionTests
         Assert.Equal(AgingState.Passed, session.State);
     }
 
-    // 验证人工中止流转及终态锁定
+    // 验证人工中止流转、时间水位校验及终态锁定
     [Fact]
-    public void Abort_ShouldLockSessionInAbortedState()
+    public void Abort_ShouldLockSessionAndValidateSampleWatermark()
     {
         var spec = new AgingSpecification(
             TimeSpan.FromSeconds(60),
@@ -137,10 +137,14 @@ public sealed class AgingSessionTests
 
         var session = new AgingSession("DUT-005", spec);
         session.Start(BaseTime);
-        session.Abort(BaseTime.AddSeconds(12));
+        session.RecordSample(0, 5.0, BaseTime.AddSeconds(10));
 
+        Assert.Throws<ArgumentOutOfRangeException>(() => session.Abort(BaseTime.AddSeconds(5)));
+
+        session.Abort(BaseTime.AddSeconds(12));
         Assert.Equal(AgingState.Aborted, session.State);
         Assert.Equal(BaseTime.AddSeconds(12), session.CompletedAt);
+        Assert.Throws<InvalidOperationException>(() => session.Abort(BaseTime.AddSeconds(1)));
         Assert.Throws<InvalidOperationException>(() => session.TryComplete(BaseTime.AddSeconds(60)));
     }
 

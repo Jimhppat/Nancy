@@ -2,23 +2,43 @@ using Nancy.Core.Abstractions.Plugins;
 
 namespace Nancy.Core.Kernel.Plugins;
 
-// 单个已注册插件实例与线程安全状态容器
+// 单个插件工厂、当前实例与线程安全状态容器
 internal sealed class PluginRegistration
 {
     private readonly Lock _stateSync = new();
+    private readonly Func<IPlugin> _factory;
+    private IPlugin _plugin;
     private PluginState _state = PluginState.Registered;
 
-    // 绑定插件实例并校验元数据非空
-    public PluginRegistration(IPlugin plugin)
+    // 绑定插件创建工厂并校验初始实例元数据
+    public PluginRegistration(Func<IPlugin> factory)
     {
-        ArgumentNullException.ThrowIfNull(plugin);
-        ArgumentNullException.ThrowIfNull(plugin.Descriptor);
-        Plugin = plugin;
+        ArgumentNullException.ThrowIfNull(factory);
+        _factory = factory;
+        _plugin = CreateValidatedInstance(factory, expectedId: null);
     }
 
-    public IPlugin Plugin { get; }
+    public IPlugin Plugin
+    {
+        get
+        {
+            lock (_stateSync)
+            {
+                return _plugin;
+            }
+        }
+    }
 
-    public PluginDescriptor Descriptor => Plugin.Descriptor;
+    public PluginDescriptor Descriptor
+    {
+        get
+        {
+            lock (_stateSync)
+            {
+                return _plugin.Descriptor;
+            }
+        }
+    }
 
     public PluginState State
     {
@@ -31,18 +51,58 @@ internal sealed class PluginRegistration
         }
     }
 
-    // 校验状态机流转规则并更新当前状态
-    public void TransitionTo(PluginState nextState)
+    // 校验状态流转规则并更新状态，返回旧状态
+    public PluginState TransitionTo(PluginState nextState)
     {
         lock (_stateSync)
         {
             if (!_state.CanTransitionTo(nextState))
             {
                 throw new InvalidOperationException(
-                    $"Plugin '{Descriptor.Id}' cannot transition from '{_state}' to '{nextState}'.");
+                    $"Plugin '{_plugin.Descriptor.Id}' cannot transition from '{_state}' to '{nextState}'.");
             }
 
+            var previous = _state;
             _state = nextState;
+            return previous;
         }
+    }
+
+    // 已销毁旧实例后用工厂重建新实例并重置状态
+    public void RebuildFromFactory()
+    {
+        lock (_stateSync)
+        {
+            if (_state != PluginState.Disposed)
+            {
+                throw new InvalidOperationException(
+                    $"Plugin '{_plugin.Descriptor.Id}' must be Disposed before rebuilding.");
+            }
+
+            var expectedId = _plugin.Descriptor.Id;
+            _plugin = CreateValidatedInstance(_factory, expectedId);
+            _state = PluginState.Registered;
+        }
+    }
+
+    // 调用工厂创建插件实例并校验标识一致性
+    private static IPlugin CreateValidatedInstance(Func<IPlugin> factory, string? expectedId)
+    {
+        var instance = factory()
+            ?? throw new InvalidOperationException("Plugin factory returned null.");
+
+        if (instance.Descriptor is null)
+        {
+            throw new InvalidOperationException("Plugin Descriptor cannot be null.");
+        }
+
+        if (expectedId is not null &&
+            !string.Equals(instance.Descriptor.Id, expectedId, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException(
+                $"Rebuilt plugin id '{instance.Descriptor.Id}' does not match '{expectedId}'.");
+        }
+
+        return instance;
     }
 }

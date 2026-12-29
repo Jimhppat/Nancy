@@ -9,7 +9,7 @@ internal static class PluginLifecycleRunner
     // 按拓扑正序初始化全部待初始化插件
     public static async Task InitializeAllAsync(
         IReadOnlyList<PluginRegistration> ordered,
-        IPluginContext context,
+        PluginStateCoordinator coordinator,
         CancellationToken cancellationToken)
     {
         foreach (var registration in ordered)
@@ -20,17 +20,19 @@ internal static class PluginLifecycleRunner
             }
 
             cancellationToken.ThrowIfCancellationRequested();
-            registration.TransitionTo(PluginState.Initializing);
+            await coordinator.TransitionAsync(registration, PluginState.Initializing).ConfigureAwait(false);
+            var context = coordinator.CreateContextFor(registration.Descriptor);
 
             try
             {
                 await registration.Plugin.InitializeAsync(context, cancellationToken).ConfigureAwait(false);
-                registration.TransitionTo(PluginState.Initialized);
+                await coordinator.TransitionAsync(registration, PluginState.Initialized).ConfigureAwait(false);
             }
-            catch
+            catch (Exception ex)
             {
-                registration.TransitionTo(PluginState.Faulted);
-                throw;
+                List<Exception> errors = [ex];
+                await coordinator.HandleFaultAsync(registration, ex, errors).ConfigureAwait(false);
+                ThrowIfErrors(errors);
             }
         }
     }
@@ -38,27 +40,30 @@ internal static class PluginLifecycleRunner
     // 按序启动插件，中途失败自动逆序回滚
     public static async Task StartAllWithRollbackAsync(
         IReadOnlyList<PluginRegistration> ordered,
+        PluginStateCoordinator coordinator,
         CancellationToken cancellationToken)
     {
         var started = new List<PluginRegistration>(ordered.Count);
 
         foreach (var registration in ordered)
         {
-            var startError = await TryStartSingleAsync(registration, cancellationToken).ConfigureAwait(false);
-            if (startError is null)
+            var startErrors = await TryStartSingleAsync(registration, coordinator, cancellationToken)
+                .ConfigureAwait(false);
+            if (startErrors is null)
             {
                 started.Add(registration);
                 continue;
             }
 
             // 逆序回滚本次已启动的插件
-            var rollbackErrors = await StopRunningReverseAsync(started, CancellationToken.None).ConfigureAwait(false);
+            var rollbackErrors = await StopRunningReverseAsync(started, coordinator, CancellationToken.None)
+                .ConfigureAwait(false);
             if (rollbackErrors.Count == 0)
             {
-                ExceptionDispatchInfo.Capture(startError).Throw();
+                ThrowIfErrors(startErrors);
             }
 
-            List<Exception> allErrors = [startError, .. rollbackErrors];
+            List<Exception> allErrors = [.. startErrors, .. rollbackErrors];
             throw new AggregateException("Plugin startup failed and rollback encountered errors.", allErrors);
         }
     }
@@ -66,6 +71,7 @@ internal static class PluginLifecycleRunner
     // 按逆序停止指定集合中的运行态插件
     public static async Task<List<Exception>> StopRunningReverseAsync(
         IReadOnlyList<PluginRegistration> ordered,
+        PluginStateCoordinator coordinator,
         CancellationToken cancellationToken)
     {
         var errors = new List<Exception>();
@@ -80,14 +86,14 @@ internal static class PluginLifecycleRunner
 
             try
             {
-                registration.TransitionTo(PluginState.Stopping);
+                await coordinator.TransitionAsync(registration, PluginState.Stopping).ConfigureAwait(false);
                 await registration.Plugin.StopAsync(cancellationToken).ConfigureAwait(false);
-                registration.TransitionTo(PluginState.Stopped);
+                await coordinator.TransitionAsync(registration, PluginState.Stopped).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
-                registration.TransitionTo(PluginState.Faulted);
                 errors.Add(ex);
+                await coordinator.HandleFaultAsync(registration, ex, errors).ConfigureAwait(false);
             }
         }
 
@@ -96,7 +102,8 @@ internal static class PluginLifecycleRunner
 
     // 按逆序释放全部尚未销毁的插件实例
     public static async Task<List<Exception>> DisposeAllReverseAsync(
-        IReadOnlyList<PluginRegistration> ordered)
+        IReadOnlyList<PluginRegistration> ordered,
+        PluginStateCoordinator coordinator)
     {
         var errors = new List<Exception>();
 
@@ -108,21 +115,36 @@ internal static class PluginLifecycleRunner
                 continue;
             }
 
-            try
-            {
-                await registration.Plugin.DisposeAsync().ConfigureAwait(false);
-            }
-            catch (Exception ex)
-            {
-                errors.Add(ex);
-            }
-            finally
-            {
-                registration.TransitionTo(PluginState.Disposed);
-            }
+            await DisposeSingleAsync(registration, coordinator, errors).ConfigureAwait(false);
         }
 
         return errors;
+    }
+
+    // 销毁单个插件实例并发布故障与状态变更事件
+    public static async Task DisposeSingleAsync(
+        PluginRegistration registration,
+        PluginStateCoordinator coordinator,
+        List<Exception> errors)
+    {
+        try
+        {
+            await registration.Plugin.DisposeAsync().ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            errors.Add(ex);
+            await coordinator.HandleFaultAsync(registration, ex, errors).ConfigureAwait(false);
+        }
+
+        try
+        {
+            await coordinator.TransitionAsync(registration, PluginState.Disposed).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            errors.Add(ex);
+        }
     }
 
     // 保留原始堆栈抛出单异常或聚合异常
@@ -141,27 +163,34 @@ internal static class PluginLifecycleRunner
         throw new AggregateException(errors);
     }
 
-    // 启动单个插件并在异常时标记为故障态
-    private static async Task<Exception?> TryStartSingleAsync(
+    // 启动单个插件并在异常时触发故障状态上报
+    private static async Task<List<Exception>?> TryStartSingleAsync(
         PluginRegistration registration,
+        PluginStateCoordinator coordinator,
         CancellationToken cancellationToken)
     {
+        if (registration.State == PluginState.Running)
+        {
+            return null;
+        }
+
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
-            registration.TransitionTo(PluginState.Starting);
+            await coordinator.TransitionAsync(registration, PluginState.Starting).ConfigureAwait(false);
             await registration.Plugin.StartAsync(cancellationToken).ConfigureAwait(false);
-            registration.TransitionTo(PluginState.Running);
+            await coordinator.TransitionAsync(registration, PluginState.Running).ConfigureAwait(false);
             return null;
         }
         catch (Exception ex)
         {
+            List<Exception> errors = [ex];
             if (registration.State == PluginState.Starting)
             {
-                registration.TransitionTo(PluginState.Faulted);
+                await coordinator.HandleFaultAsync(registration, ex, errors).ConfigureAwait(false);
             }
 
-            return ex;
+            return errors;
         }
     }
 }

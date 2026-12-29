@@ -87,6 +87,40 @@ internal sealed class AgingTransitionExecutor
         }
     }
 
+    // 批量中止运行中工位并执行断电与异常聚合
+    public async ValueTask AbortAllSlotsAsync(
+        AgingSlotContext[] snapshot,
+        DateTimeOffset abortedAt,
+        CancellationToken cancellationToken)
+    {
+        List<Exception>? errors = null;
+
+        for (var index = 0; index < snapshot.Length; index++)
+        {
+            var slot = snapshot[index];
+            await slot.LifecycleGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+
+            try
+            {
+                if (slot.TryAbortIfRunning(abortedAt, out var result))
+                {
+                    await ExecuteTerminalSideEffectsAsync(slot, result, cancellationToken).ConfigureAwait(false);
+                }
+            }
+            catch (Exception ex)
+            {
+                errors ??= [];
+                errors.Add(ex);
+            }
+            finally
+            {
+                slot.LifecycleGate.Release();
+            }
+        }
+
+        ThrowIfErrors(errors);
+    }
+
     // 在已持锁上下文中执行终态外部副作用
     public async ValueTask ExecuteTerminalSideEffectsAsync(
         AgingSlotContext slot,

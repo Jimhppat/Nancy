@@ -4,11 +4,12 @@ using Nancy.Core.Domain.Aging;
 namespace Nancy.Core.Application.Aging.Services;
 
 // 单工位并发门控与老化会话状态容器
-internal sealed class AgingSlotContext : IDisposable
+internal sealed class AgingSlotContext : IDisposable, IAsyncDisposable
 {
     private readonly Lock _sync = new();
     private AgingSession? _session;
     private bool _isFinalizing;
+    private int _disposed;
 
     // 初始化指定编号的工位运行上下文
     public AgingSlotContext(int slotId)
@@ -52,9 +53,9 @@ internal sealed class AgingSlotContext : IDisposable
     {
         lock (_sync)
         {
-            if (_session is { State: AgingState.Running })
+            if (_session is { State: AgingState.Running } session)
             {
-                _session.Abort(abortedAt);
+                session.Abort(ClampToWatermark(session, abortedAt));
             }
 
             _isFinalizing = false;
@@ -110,12 +111,18 @@ internal sealed class AgingSlotContext : IDisposable
         }
     }
 
-    // 线程安全校验到期条件并捕获合格跃迁
+    // 线程安全校验到期条件并兼容采集时钟偏斜
     public bool TrySettle(DateTimeOffset evaluatedAt, out AgingSessionResult terminalResult)
     {
         lock (_sync)
         {
             if (_session is not { State: AgingState.Running } session)
+            {
+                terminalResult = default;
+                return false;
+            }
+
+            if (IsBehindSessionWatermark(session, evaluatedAt))
             {
                 terminalResult = default;
                 return false;
@@ -133,13 +140,13 @@ internal sealed class AgingSlotContext : IDisposable
         }
     }
 
-    // 将运行中会话标记为中止并进入收尾态
+    // 将运行中会话标记为中止并兼容采集时钟偏斜
     public AgingSessionResult AbortRunning(DateTimeOffset abortedAt)
     {
         lock (_sync)
         {
             var session = GetRequiredSessionUnsafe();
-            session.Abort(abortedAt);
+            session.Abort(ClampToWatermark(session, abortedAt));
             _isFinalizing = true;
             return CreateResult(session);
         }
@@ -156,9 +163,7 @@ internal sealed class AgingSlotContext : IDisposable
                 return false;
             }
 
-            var startedAt = session.StartedAt!.Value;
-            var effectiveTime = abortedAt < startedAt ? startedAt : abortedAt;
-            session.Abort(effectiveTime);
+            session.Abort(ClampToWatermark(session, abortedAt));
             _isFinalizing = true;
             terminalResult = CreateResult(session);
             return true;
@@ -211,15 +216,50 @@ internal sealed class AgingSlotContext : IDisposable
         }
     }
 
-    // 释放工位持有的异步生命周期信号量
+    // 等待在途门控操作完成后异步销毁信号量
+    public async ValueTask DisposeAsync()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            return;
+        }
+
+        await LifecycleGate.WaitAsync().ConfigureAwait(false);
+        LifecycleGate.Release();
+        LifecycleGate.Dispose();
+    }
+
+    // 幂等释放工位持有的生命周期信号量
     public void Dispose()
     {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            return;
+        }
+
         LifecycleGate.Dispose();
     }
 
     // 获取已挂载会话，未配置时抛出异常
     private AgingSession GetRequiredSessionUnsafe() =>
         _session ?? throw new KeyNotFoundException($"Aging slot '{SlotId}' has no configured session.");
+
+    // 判断观测时间是否落后于启动或最新采样时间
+    private static bool IsBehindSessionWatermark(AgingSession session, DateTimeOffset observedAt) =>
+        observedAt < session.StartedAt!.Value ||
+        (session.LastSampledAt.HasValue && observedAt < session.LastSampledAt.Value);
+
+    // 将时间戳对齐至不早于启动与最新采样水位线
+    private static DateTimeOffset ClampToWatermark(AgingSession session, DateTimeOffset candidate)
+    {
+        var floor = session.StartedAt ?? candidate;
+        if (session.LastSampledAt.HasValue && session.LastSampledAt.Value > floor)
+        {
+            floor = session.LastSampledAt.Value;
+        }
+
+        return candidate < floor ? floor : candidate;
+    }
 
     // 计算当前老化会话累计已运行时长
     private static TimeSpan ComputeElapsed(AgingSession session, DateTimeOffset observedAt)

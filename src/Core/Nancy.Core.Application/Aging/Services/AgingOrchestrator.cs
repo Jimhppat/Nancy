@@ -10,11 +10,13 @@ public sealed class AgingOrchestrator :
     IAgingControlPort,
     IAgingSampleIngressPort,
     IAgingSnapshotQueryPort,
-    IDisposable
+    IDisposable,
+    IAsyncDisposable
 {
     private readonly AgingSlotRegistry _slots = new();
     private readonly AgingTransitionExecutor _transitionExecutor;
     private readonly TimeProvider _timeProvider;
+    private int _acceptingSessions = 1;
     private int _disposed;
 
     // 初始化老化编排器及输出端口与时钟依赖
@@ -41,6 +43,7 @@ public sealed class AgingOrchestrator :
         CancellationToken cancellationToken = default)
     {
         ThrowIfDisposed();
+        EnsureAcceptingSessions();
         ArgumentOutOfRangeException.ThrowIfNegative(slotId);
         var session = new AgingSession(productId, specification);
         var slot = _slots.GetOrCreate(slotId);
@@ -50,6 +53,7 @@ public sealed class AgingOrchestrator :
         try
         {
             ThrowIfDisposed();
+            EnsureAcceptingSessions();
             var isFirst = await _transitionExecutor
                 .StartSlotAsync(slot, session, _timeProvider, cancellationToken)
                 .ConfigureAwait(false);
@@ -88,40 +92,13 @@ public sealed class AgingOrchestrator :
     }
 
     // 批量中止全部运行中工位并执行安全断电
-    public async ValueTask AbortAllRunningAsync(CancellationToken cancellationToken = default)
+    public ValueTask AbortAllRunningAsync(CancellationToken cancellationToken = default)
     {
         ThrowIfDisposed();
-        var snapshot = _slots.OrderedSnapshot;
-        List<Exception>? errors = null;
-
-        for (var index = 0; index < snapshot.Length; index++)
-        {
-            var slot = snapshot[index];
-            await slot.LifecycleGate.WaitAsync(cancellationToken).ConfigureAwait(false);
-
-            try
-            {
-                if (!slot.TryAbortIfRunning(_timeProvider.GetUtcNow(), out var result))
-                {
-                    continue;
-                }
-
-                await _transitionExecutor
-                    .ExecuteTerminalSideEffectsAsync(slot, result, cancellationToken)
-                    .ConfigureAwait(false);
-            }
-            catch (Exception ex)
-            {
-                errors ??= [];
-                errors.Add(ex);
-            }
-            finally
-            {
-                slot.LifecycleGate.Release();
-            }
-        }
-
-        AgingTransitionExecutor.ThrowIfErrors(errors);
+        return _transitionExecutor.AbortAllSlotsAsync(
+            _slots.OrderedSnapshot,
+            _timeProvider.GetUtcNow(),
+            cancellationToken);
     }
 
     // 结算指定工位到期进度，达标时断电完结
@@ -259,6 +236,18 @@ public sealed class AgingOrchestrator :
         return _slots.GetRequiredConfigured(slotId).CopyItemStatuses(destination);
     }
 
+    // 异步等待全部工位收尾后安全销毁编排器
+    public async ValueTask DisposeAsync()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            return;
+        }
+
+        Volatile.Write(ref _acceptingSessions, 0);
+        await _slots.DisposeAsync().ConfigureAwait(false);
+    }
+
     // 销毁编排器并释放全部工位并发同步资源
     public void Dispose()
     {
@@ -267,7 +256,22 @@ public sealed class AgingOrchestrator :
             return;
         }
 
+        Volatile.Write(ref _acceptingSessions, 0);
         _slots.Dispose();
+    }
+
+    // 切换是否允许启动新工位老化会话的门控开关
+    internal void SetAcceptingSessions(bool enabled) =>
+        Volatile.Write(ref _acceptingSessions, enabled ? 1 : 0);
+
+    // 校验当前编排器处于允许上电启动状态
+    private void EnsureAcceptingSessions()
+    {
+        if (Volatile.Read(ref _acceptingSessions) == 0)
+        {
+            throw new InvalidOperationException(
+                "AgingOrchestrator is not accepting new sessions while stopped.");
+        }
     }
 
     // 校验编排器实例尚未被销毁

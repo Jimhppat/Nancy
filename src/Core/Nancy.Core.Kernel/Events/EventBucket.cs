@@ -34,38 +34,50 @@ internal sealed class EventBucket<TEvent> : IEventBucket
         return new EventSubscription(() => Remove(entry));
     }
 
-    // 基于只读快照无锁顺序派发异步事件
+    // 基于只读快照顺序派发并聚合非取消异常
     public ValueTask PublishAsync(TEvent kernelEvent, CancellationToken cancellationToken)
     {
         var snapshot = Volatile.Read(ref _entries);
+        List<Exception>? errors = null;
+
         for (var index = 0; index < snapshot.Length; index++)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var pending = snapshot[index].Handler(kernelEvent, cancellationToken);
+
+            ValueTask pending;
+            try
+            {
+                pending = snapshot[index].Handler(kernelEvent, cancellationToken);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                errors ??= [];
+                errors.Add(ex);
+                continue;
+            }
+
             if (!pending.IsCompletedSuccessfully)
             {
-                return AwaitRemainingAsync(pending, snapshot, index + 1, kernelEvent, cancellationToken);
+                return AwaitRemainingAsync(
+                    pending,
+                    snapshot,
+                    index + 1,
+                    kernelEvent,
+                    errors,
+                    cancellationToken);
             }
         }
 
-        return ValueTask.CompletedTask;
-    }
-
-    // 遇到挂起处理器时顺序等待后续全部订阅项
-    private static async ValueTask AwaitRemainingAsync(
-        ValueTask pending,
-        HandlerEntry[] snapshot,
-        int nextIndex,
-        TEvent kernelEvent,
-        CancellationToken cancellationToken)
-    {
-        await pending.ConfigureAwait(false);
-
-        for (var index = nextIndex; index < snapshot.Length; index++)
+        if (errors is not null)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            await snapshot[index].Handler(kernelEvent, cancellationToken).ConfigureAwait(false);
+            throw new AggregateException(errors);
         }
+
+        return ValueTask.CompletedTask;
     }
 
     // 清空当前事件类型下的全部订阅
@@ -75,6 +87,69 @@ internal sealed class EventBucket<TEvent> : IEventBucket
         {
             _entries = [];
         }
+    }
+
+    // 遇到挂起或异常任务时顺序等待剩余订阅项
+    private static async ValueTask AwaitRemainingAsync(
+        ValueTask currentPending,
+        HandlerEntry[] snapshot,
+        int nextIndex,
+        TEvent kernelEvent,
+        List<Exception>? errors,
+        CancellationToken cancellationToken)
+    {
+        errors = await AwaitHandlerAsync(currentPending, errors, cancellationToken).ConfigureAwait(false);
+
+        for (var index = nextIndex; index < snapshot.Length; index++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            ValueTask nextPending;
+            try
+            {
+                nextPending = snapshot[index].Handler(kernelEvent, cancellationToken);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                errors ??= [];
+                errors.Add(ex);
+                continue;
+            }
+
+            errors = await AwaitHandlerAsync(nextPending, errors, cancellationToken).ConfigureAwait(false);
+        }
+
+        if (errors is not null)
+        {
+            throw new AggregateException(errors);
+        }
+    }
+
+    // 等待单个异步任务并捕获隔离非取消异常
+    private static async ValueTask<List<Exception>?> AwaitHandlerAsync(
+        ValueTask pending,
+        List<Exception>? errors,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            await pending.ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            errors ??= [];
+            errors.Add(ex);
+        }
+
+        return errors;
     }
 
     // 按引用精确移除单个订阅项
