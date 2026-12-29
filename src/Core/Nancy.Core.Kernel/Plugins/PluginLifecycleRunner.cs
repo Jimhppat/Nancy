@@ -1,4 +1,3 @@
-using System.Runtime.ExceptionServices;
 using Nancy.Core.Abstractions.Plugins;
 
 namespace Nancy.Core.Kernel.Plugins;
@@ -29,11 +28,13 @@ internal sealed class PluginLifecycleRunner
         CancellationToken cancellationToken)
     {
         var notificationErrors = new List<Exception>();
+        var circuit = new NotificationCircuit();
 
         try
         {
-            await InitializeAllAsync(ordered, notificationErrors, cancellationToken).ConfigureAwait(false);
-            await StartAllWithRollbackAsync(ordered, notificationErrors, cancellationToken).ConfigureAwait(false);
+            await InitializeAllAsync(ordered, notificationErrors, circuit, cancellationToken).ConfigureAwait(false);
+            await StartAllWithRollbackAsync(ordered, notificationErrors, circuit, cancellationToken)
+                .ConfigureAwait(false);
         }
         catch (Exception ex) when (notificationErrors.Count > 0)
         {
@@ -49,6 +50,7 @@ internal sealed class PluginLifecycleRunner
     // 按逆序限时停止插件以防阻塞底层安全断电
     public async Task<List<Exception>> StopRunningReverseAsync(
         IReadOnlyList<PluginRegistration> ordered,
+        NotificationCircuit circuit,
         CancellationToken cancellationToken)
     {
         var errors = new List<Exception>();
@@ -63,7 +65,9 @@ internal sealed class PluginLifecycleRunner
 
             try
             {
-                await _coordinator.TransitionAsync(registration, PluginState.Stopping, errors).ConfigureAwait(false);
+                await _coordinator
+                    .TransitionAsync(registration, PluginState.Stopping, errors, circuit)
+                    .ConfigureAwait(false);
                 await RunBoundedAsync(
                         registration,
                         nameof(IPlugin.StopAsync),
@@ -71,12 +75,14 @@ internal sealed class PluginLifecycleRunner
                         _shutdownTimeout,
                         cancellationToken)
                     .ConfigureAwait(false);
-                await _coordinator.TransitionAsync(registration, PluginState.Stopped, errors).ConfigureAwait(false);
+                await _coordinator
+                    .TransitionAsync(registration, PluginState.Stopped, errors, circuit)
+                    .ConfigureAwait(false);
             }
             catch (Exception ex)
             {
                 errors.Add(ex);
-                await _coordinator.HandleFaultAsync(registration, ex, errors).ConfigureAwait(false);
+                await _coordinator.HandleFaultAsync(registration, ex, errors, circuit).ConfigureAwait(false);
             }
         }
 
@@ -84,7 +90,9 @@ internal sealed class PluginLifecycleRunner
     }
 
     // 按逆序限时释放全部尚未销毁的插件实例
-    public async Task<List<Exception>> DisposeAllReverseAsync(IReadOnlyList<PluginRegistration> ordered)
+    public async Task<List<Exception>> DisposeAllReverseAsync(
+        IReadOnlyList<PluginRegistration> ordered,
+        NotificationCircuit circuit)
     {
         var errors = new List<Exception>();
 
@@ -96,14 +104,17 @@ internal sealed class PluginLifecycleRunner
                 continue;
             }
 
-            await DisposeSingleAsync(registration, errors).ConfigureAwait(false);
+            await DisposeSingleAsync(registration, errors, circuit).ConfigureAwait(false);
         }
 
         return errors;
     }
 
     // 限时销毁单个插件并上报衍生故障
-    public async Task DisposeSingleAsync(PluginRegistration registration, List<Exception> errors)
+    public async Task DisposeSingleAsync(
+        PluginRegistration registration,
+        List<Exception> errors,
+        NotificationCircuit circuit)
     {
         try
         {
@@ -118,12 +129,14 @@ internal sealed class PluginLifecycleRunner
         catch (Exception ex)
         {
             errors.Add(ex);
-            await _coordinator.HandleFaultAsync(registration, ex, errors).ConfigureAwait(false);
+            await _coordinator.HandleFaultAsync(registration, ex, errors, circuit).ConfigureAwait(false);
         }
 
         try
         {
-            await _coordinator.TransitionAsync(registration, PluginState.Disposed, errors).ConfigureAwait(false);
+            await _coordinator
+                .TransitionAsync(registration, PluginState.Disposed, errors, circuit)
+                .ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -131,26 +144,11 @@ internal sealed class PluginLifecycleRunner
         }
     }
 
-    // 保留原始堆栈抛出单异常或聚合异常
-    public static void ThrowIfErrors(IReadOnlyList<Exception> errors)
-    {
-        if (errors.Count == 0)
-        {
-            return;
-        }
-
-        if (errors.Count == 1)
-        {
-            ExceptionDispatchInfo.Capture(errors[0]).Throw();
-        }
-
-        throw new AggregateException(errors);
-    }
-
     // 按拓扑正序限时初始化全部待初始化插件
     private async Task InitializeAllAsync(
         IReadOnlyList<PluginRegistration> ordered,
         List<Exception> notificationErrors,
+        NotificationCircuit circuit,
         CancellationToken cancellationToken)
     {
         foreach (var registration in ordered)
@@ -162,7 +160,7 @@ internal sealed class PluginLifecycleRunner
 
             cancellationToken.ThrowIfCancellationRequested();
             await _coordinator
-                .TransitionAsync(registration, PluginState.Initializing, notificationErrors)
+                .TransitionAsync(registration, PluginState.Initializing, notificationErrors, circuit)
                 .ConfigureAwait(false);
             var context = _coordinator.CreateContextFor(registration);
 
@@ -176,14 +174,14 @@ internal sealed class PluginLifecycleRunner
                         cancellationToken)
                     .ConfigureAwait(false);
                 await _coordinator
-                    .TransitionAsync(registration, PluginState.Initialized, notificationErrors)
+                    .TransitionAsync(registration, PluginState.Initialized, notificationErrors, circuit)
                     .ConfigureAwait(false);
             }
             catch (Exception ex)
             {
                 List<Exception> errors = [ex];
-                await _coordinator.HandleFaultAsync(registration, ex, errors).ConfigureAwait(false);
-                ThrowIfErrors(errors);
+                await _coordinator.HandleFaultAsync(registration, ex, errors, circuit).ConfigureAwait(false);
+                LifecycleErrors.ThrowIfAny(errors);
             }
         }
     }
@@ -192,13 +190,14 @@ internal sealed class PluginLifecycleRunner
     private async Task StartAllWithRollbackAsync(
         IReadOnlyList<PluginRegistration> ordered,
         List<Exception> notificationErrors,
+        NotificationCircuit circuit,
         CancellationToken cancellationToken)
     {
         var started = new List<PluginRegistration>(ordered.Count);
 
         foreach (var registration in ordered)
         {
-            var startErrors = await TryStartSingleAsync(registration, notificationErrors, cancellationToken)
+            var startErrors = await TryStartSingleAsync(registration, notificationErrors, circuit, cancellationToken)
                 .ConfigureAwait(false);
             if (startErrors is null)
             {
@@ -207,11 +206,11 @@ internal sealed class PluginLifecycleRunner
             }
 
             // 逆序回滚已启动插件且单插件受停机时限约束
-            var rollbackErrors = await StopRunningReverseAsync(started, CancellationToken.None)
+            var rollbackErrors = await StopRunningReverseAsync(started, circuit, CancellationToken.None)
                 .ConfigureAwait(false);
             if (rollbackErrors.Count == 0)
             {
-                ThrowIfErrors(startErrors);
+                LifecycleErrors.ThrowIfAny(startErrors);
             }
 
             List<Exception> allErrors = [.. startErrors, .. rollbackErrors];
@@ -223,6 +222,7 @@ internal sealed class PluginLifecycleRunner
     private async Task<List<Exception>?> TryStartSingleAsync(
         PluginRegistration registration,
         List<Exception> notificationErrors,
+        NotificationCircuit circuit,
         CancellationToken cancellationToken)
     {
         if (registration.State == PluginState.Running)
@@ -234,7 +234,7 @@ internal sealed class PluginLifecycleRunner
         {
             cancellationToken.ThrowIfCancellationRequested();
             await _coordinator
-                .TransitionAsync(registration, PluginState.Starting, notificationErrors)
+                .TransitionAsync(registration, PluginState.Starting, notificationErrors, circuit)
                 .ConfigureAwait(false);
             await RunBoundedAsync(
                     registration,
@@ -244,7 +244,7 @@ internal sealed class PluginLifecycleRunner
                     cancellationToken)
                 .ConfigureAwait(false);
             await _coordinator
-                .TransitionAsync(registration, PluginState.Running, notificationErrors)
+                .TransitionAsync(registration, PluginState.Running, notificationErrors, circuit)
                 .ConfigureAwait(false);
             return null;
         }
@@ -253,7 +253,7 @@ internal sealed class PluginLifecycleRunner
             List<Exception> errors = [ex];
             if (registration.State == PluginState.Starting)
             {
-                await _coordinator.HandleFaultAsync(registration, ex, errors).ConfigureAwait(false);
+                await _coordinator.HandleFaultAsync(registration, ex, errors, circuit).ConfigureAwait(false);
             }
 
             return errors;

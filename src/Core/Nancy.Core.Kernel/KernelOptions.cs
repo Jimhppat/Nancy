@@ -6,14 +6,14 @@ public sealed record KernelOptions
     // 运行时定时器可接受的最大时限
     private static readonly TimeSpan MaxTimeout = TimeSpan.FromMilliseconds(uint.MaxValue - 1);
 
-    // 单插件初始化与启动各自的时限，默认不限
+    // 单插件初始化与启动各自的时限，可设为无限
     public TimeSpan PluginStartupTimeout
     {
         get;
         init => field = value == Timeout.InfiniteTimeSpan
             ? value
             : RequireBounded(value, nameof(PluginStartupTimeout));
-    } = Timeout.InfiniteTimeSpan;
+    } = TimeSpan.FromSeconds(30);
 
     // 单插件停止与销毁各自的硬时限
     public TimeSpan PluginShutdownTimeout

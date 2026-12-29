@@ -28,7 +28,7 @@ flowchart TD
 - **`Nancy.Core.Application`**：老化定长通道预分配、六边形业务输入/输出端口、**零具体实现的纯抽象硬件模块与数据管道契约（`Aging/Hardware/`）**、分闸重试与触点粘连锁死急停、掉电检查点持久化及微内核桥接插件（引用 `Nancy.Core.Domain` 与 `Nancy.Core.Abstractions`）。
 - **`Nancy.Plugins.Storage`**：本地物理刷盘双代备份检查点存储与追加式 JSONL 终态结果归档通用插件（引用 `Nancy.Core.Application` 与 `Nancy.Core.Abstractions`）。
 - **`Nancy.Plugins.Scheduler`**：基于双 `PeriodicTimer` 的后台看门狗巡检与周期检查点落盘通用调度插件（引用 `Nancy.Core.Application` 与 `Nancy.Core.Abstractions`）。
-- **4 个测试工程**：共 155 项测试覆盖微内核契约、工控安全边界、异构模块类型（`ReadOnlySpan<byte>` 字节流与 CAN 帧）抽象管道 0GC 验证及掉电恢复闭环。
+- **4 个测试工程**：共 161 项测试覆盖微内核契约、工控安全边界、异构模块类型（`ReadOnlySpan<byte>` 字节流与 CAN 帧）抽象管道 0GC 验证及掉电恢复闭环。
 
 ## 2. 已落地模块：`Nancy.Core.Abstractions`
 
@@ -40,11 +40,11 @@ flowchart TD
 
 ## 3. 已落地模块：`Nancy.Core.Kernel`
 
-- **`Services/ServiceRegistry` & `PluginScopedServiceRegistry`**：线程安全记录服务归属插件 ID；插件专属视图强制校验调用方只能解析内核公共服务、自身服务或已声明直接依赖的服务，并在插件转入 `Faulted` 或 `Disposed` 时自动清理其注册的全部服务。
+- **`Services/ServiceRegistry` & `PluginScopedServiceRegistry`**：线程安全记录服务归属插件 ID；插件专属视图强制校验调用方只能解析内核公共服务、自身服务或已声明直接依赖的服务，并在插件转入 `Faulted` 或 `Disposed` 时自动清理其注册的全部服务。视图绑定创建时的插件实例：实例已故障、已销毁或已被重建替换后，其迟到的服务注册被拒绝（与状态切换原子互斥），被替换实例的迟到报障不再生效。
 - **`Events/InMemoryKernelEventBus`、`EventBucket` & `EventSubscription`**：按精确事件类型分桶存储只读快照，按订阅顺序串行派发；值类型事件同步完成路径保持 0GC，处理器异常互不阻断并聚合为 `AggregateException`，支持取消短路与 `IDisposable` 幂等退订。
 - **`Plugins/PluginContext` & `PluginDependencyResolver`**：封装运行期主动报障回调上下文，并基于入度拓扑排序解析启动顺序、检测重复 ID、缺失依赖与循环依赖。
-- **`Plugins/PluginRegistration`、`PluginStateCoordinator`、`PluginLifecycleRunner` & `KernelEngine`**：采用 `Func<IPlugin>` 工厂注册，串行管控两阶段启动、带单插件硬超时保护的逆序停机/销毁（防止上层挂死插件阻塞底层硬件断电）、异常逆序回滚、全程 `PluginStateChanged`/`PluginFaulted` 上报，以及通过 `RebuildPluginAsync` 将 `Faulted` 插件销毁并重建至 `Registered`。状态/故障通知与生命周期隔离：订阅方异常或超出通知时限不改变状态流转，操作完成后统一抛给调用方；重建保留已解析的停机顺序，下次启动时按当前描述重新解析；`KernelEngine` 仅接受内核自有的 `ServiceRegistry` 实例以保证依赖隔离始终生效。
-- **`KernelOptions` 与时间源注入**：`KernelEngine` 通过构造函数接受 `TimeProvider`（默认系统时钟），事件 `OccurredAt` 与全部限时均由它驱动；`KernelOptions` 配置三类时限并在构造时校验取值——`PluginStartupTimeout`（初始化与启动各自适用，默认不限）、`PluginShutdownTimeout`（停止与销毁各自适用，默认 10 秒，必须有限）、`NotificationTimeout`（单次状态/故障通知，默认 10 秒，必须有限）。任一阶段超时即放弃等待该插件、抛出指明插件与阶段的 `TimeoutException` 并将其转入 `Faulted`。
+- **`Plugins/PluginRegistration`、`PluginStateCoordinator`、`PluginLifecycleRunner` & `KernelEngine`**：采用 `Func<IPlugin>` 工厂注册，串行管控两阶段启动、带单插件硬超时保护的逆序停机/销毁（防止上层挂死插件阻塞底层硬件断电）、异常逆序回滚、全程 `PluginStateChanged`/`PluginFaulted` 上报，以及通过 `RebuildPluginAsync` 将 `Faulted` 插件销毁并重建至 `Registered`。状态/故障通知与生命周期隔离：订阅方异常或超出通知时限不改变状态流转，操作完成后统一抛给调用方；某类事件的订阅方在一次生命周期操作内超时一次后，`NotificationCircuit` 使该次操作剩余的同类通知直接跳过，订阅方挂起造成的总延迟不随插件数量增长；重建保留已解析的停机顺序，下次启动时按当前描述重新解析；`KernelEngine` 仅接受内核自有的 `ServiceRegistry` 实例以保证依赖隔离始终生效。
+- **`KernelOptions` 与时间源注入**：`KernelEngine` 通过构造函数接受 `TimeProvider`（默认系统时钟），事件 `OccurredAt` 与全部限时均由它驱动；`KernelOptions` 配置三类时限并在构造时校验取值——`PluginStartupTimeout`（初始化与启动各自适用，默认 30 秒，可显式设为无限）、`PluginShutdownTimeout`（停止与销毁各自适用，默认 10 秒，必须有限）、`NotificationTimeout`（单次状态/故障通知，默认 10 秒，必须有限）。任一阶段超时即放弃等待该插件、抛出指明插件与阶段的 `TimeoutException` 并将其转入 `Faulted`。
 
 ## 4. 已落地模块：`Nancy.Core.Domain`
 

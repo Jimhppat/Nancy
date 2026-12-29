@@ -25,23 +25,32 @@ internal sealed class PluginStateCoordinator
         _notificationTimeout = notificationTimeout;
     }
 
-    // 构建带依赖权限边界与报障通道的插件上下文
+    // 构建绑定当前实例的受限服务视图与报障通道
     public IPluginContext CreateContextFor(PluginRegistration registration)
     {
         var descriptor = registration.Descriptor;
-        var scopedServices = new PluginScopedServiceRegistry(_services, descriptor.Id, descriptor.Dependencies);
+        var instance = registration.Plugin;
+        var scopedServices = new PluginScopedServiceRegistry(
+            _services,
+            descriptor.Id,
+            descriptor.Dependencies,
+            register => registration.TryRunWhileActive(instance, register));
 
+        // 实例被重建替换后其迟到报障不再生效
         return new PluginContext(
             scopedServices,
             _eventBus,
-            (exception, _) => HandleFaultAsync(registration, exception));
+            (exception, _) => registration.IsCurrentInstance(instance)
+                ? ReportRuntimeFaultAsync(registration, exception)
+                : ValueTask.CompletedTask);
     }
 
     // 执行状态跃迁并隔离通知，订阅异常入收集器
     public async ValueTask TransitionAsync(
         PluginRegistration registration,
         PluginState nextState,
-        List<Exception> notificationErrors)
+        List<Exception> notificationErrors,
+        NotificationCircuit circuit)
     {
         var pluginId = registration.Descriptor.Id;
         var previousState = registration.TransitionTo(nextState);
@@ -56,17 +65,17 @@ internal sealed class PluginStateCoordinator
             previousState,
             nextState,
             _timeProvider.GetUtcNow());
-        await NotifyIsolatedAsync(changedEvent, notificationErrors).ConfigureAwait(false);
+        await NotifyIsolatedAsync(changedEvent, notificationErrors, circuit).ConfigureAwait(false);
     }
 
     // 切换故障态、清理归属服务并隔离广播故障事件
     public async ValueTask HandleFaultAsync(
         PluginRegistration registration,
         Exception exception,
-        List<Exception>? collector = null)
+        List<Exception> notificationErrors,
+        NotificationCircuit circuit)
     {
         var pluginId = registration.Descriptor.Id;
-        var notificationErrors = collector ?? [];
 
         if (registration.TryTransitionTo(PluginState.Faulted, out var previousState))
         {
@@ -76,25 +85,34 @@ internal sealed class PluginStateCoordinator
                 previousState,
                 PluginState.Faulted,
                 _timeProvider.GetUtcNow());
-            await NotifyIsolatedAsync(changedEvent, notificationErrors).ConfigureAwait(false);
+            await NotifyIsolatedAsync(changedEvent, notificationErrors, circuit).ConfigureAwait(false);
         }
 
         var faultedEvent = new PluginFaulted(pluginId, exception, _timeProvider.GetUtcNow());
-        await NotifyIsolatedAsync(faultedEvent, notificationErrors).ConfigureAwait(false);
-
-        // 运行期报障的通知异常交还上报方
-        if (collector is null)
-        {
-            PluginLifecycleRunner.ThrowIfErrors(notificationErrors);
-        }
+        await NotifyIsolatedAsync(faultedEvent, notificationErrors, circuit).ConfigureAwait(false);
     }
 
-    // 限时发布通知并将订阅方异常并入收集器
+    // 处理运行期报障并将通知异常交还上报方
+    private async ValueTask ReportRuntimeFaultAsync(PluginRegistration registration, Exception exception)
+    {
+        var notificationErrors = new List<Exception>();
+        await HandleFaultAsync(registration, exception, notificationErrors, new NotificationCircuit())
+            .ConfigureAwait(false);
+        LifecycleErrors.ThrowIfAny(notificationErrors);
+    }
+
+    // 限时发布通知，订阅方超时后熔断同类通知
     private async ValueTask NotifyIsolatedAsync<TEvent>(
         TEvent kernelEvent,
-        List<Exception> notificationErrors)
+        List<Exception> notificationErrors,
+        NotificationCircuit circuit)
         where TEvent : IKernelEvent
     {
+        if (circuit.IsTripped<TEvent>())
+        {
+            return;
+        }
+
         using var timeoutCts = new CancellationTokenSource(_notificationTimeout, _timeProvider);
 
         try
@@ -107,8 +125,10 @@ internal sealed class PluginStateCoordinator
         }
         catch (OperationCanceledException) when (timeoutCts.IsCancellationRequested)
         {
+            circuit.Trip<TEvent>();
             notificationErrors.Add(new TimeoutException(
-                $"Subscribers of '{typeof(TEvent).Name}' did not complete within {_notificationTimeout}."));
+                $"Subscribers of '{typeof(TEvent).Name}' did not complete within {_notificationTimeout}; " +
+                "later notifications of this type are skipped for the rest of this operation."));
         }
         catch (Exception ex)
         {

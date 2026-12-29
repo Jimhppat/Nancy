@@ -104,10 +104,12 @@ public sealed class KernelEngine : IAsyncDisposable
             }
 
             var errors = new List<Exception>();
-            await _runner.DisposeSingleAsync(registration, errors).ConfigureAwait(false);
+            await _runner
+                .DisposeSingleAsync(registration, errors, new NotificationCircuit())
+                .ConfigureAwait(false);
 
             registration.RebuildFromFactory();
-            PluginLifecycleRunner.ThrowIfErrors(errors);
+            LifecycleErrors.ThrowIfAny(errors);
         }
         finally
         {
@@ -175,10 +177,10 @@ public sealed class KernelEngine : IAsyncDisposable
             }
 
             var errors = await _runner
-                .StopRunningReverseAsync(_orderedRegistrations, cancellationToken)
+                .StopRunningReverseAsync(_orderedRegistrations, new NotificationCircuit(), cancellationToken)
                 .ConfigureAwait(false);
             _isRunning = false;
-            PluginLifecycleRunner.ThrowIfErrors(errors);
+            LifecycleErrors.ThrowIfAny(errors);
         }
         finally
         {
@@ -199,14 +201,15 @@ public sealed class KernelEngine : IAsyncDisposable
         try
         {
             var targets = GetDisposalOrderSnapshot();
+            var circuit = new NotificationCircuit();
             var stopErrors = await _runner
-                .StopRunningReverseAsync(targets, CancellationToken.None)
+                .StopRunningReverseAsync(targets, circuit, CancellationToken.None)
                 .ConfigureAwait(false);
             _isRunning = false;
 
-            var disposeErrors = await _runner.DisposeAllReverseAsync(targets).ConfigureAwait(false);
+            var disposeErrors = await _runner.DisposeAllReverseAsync(targets, circuit).ConfigureAwait(false);
             List<Exception> combined = [.. stopErrors, .. disposeErrors];
-            PluginLifecycleRunner.ThrowIfErrors(combined);
+            LifecycleErrors.ThrowIfAny(combined);
         }
         finally
         {

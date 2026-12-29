@@ -84,6 +84,30 @@ internal sealed class PluginRegistration
         }
     }
 
+    // 判断给定实例是否仍为当前在役实例
+    public bool IsCurrentInstance(IPlugin instance)
+    {
+        lock (_stateSync)
+        {
+            return ReferenceEquals(_plugin, instance);
+        }
+    }
+
+    // 仅当该实例在役且未故障销毁时原子执行操作
+    public bool TryRunWhileActive(IPlugin instance, Action action)
+    {
+        lock (_stateSync)
+        {
+            if (!ReferenceEquals(_plugin, instance) || _state is PluginState.Faulted or PluginState.Disposed)
+            {
+                return false;
+            }
+
+            action();
+            return true;
+        }
+    }
+
     // 已销毁旧实例后用工厂重建新实例并重置状态
     public void RebuildFromFactory()
     {

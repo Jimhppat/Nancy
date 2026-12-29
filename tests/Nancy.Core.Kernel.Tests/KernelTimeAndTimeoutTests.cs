@@ -102,16 +102,15 @@ public sealed class KernelTimeAndTimeoutTests
         await engine.DisposeAsync();
     }
 
-    // 验证启动挂起超时后回滚已启动的下层插件
+    // 验证默认时限下启动挂起会超时并回滚下层插件
     [Fact]
-    public async Task StartAsync_WhenStartHangs_ShouldTimeoutAndRollBackStarted()
+    public async Task StartAsync_WhenStartHangsUnderDefaults_ShouldTimeoutAndRollBackStarted()
     {
         var clock = new ManualTimeProvider(BaseTime);
         var timeline = new List<string>();
         var entered = new TaskCompletionSource();
-        var engine = new KernelEngine(
-            timeProvider: clock,
-            options: new KernelOptions { PluginStartupTimeout = PhaseTimeout });
+        var defaultStartupTimeout = new KernelOptions().PluginStartupTimeout;
+        var engine = new KernelEngine(timeProvider: clock);
         engine.RegisterPlugin(() => new RecordingPlugin("plugin.power", timeline));
         engine.RegisterPlugin(() => new RecordingPlugin(
             "plugin.slow",
@@ -121,24 +120,52 @@ public sealed class KernelTimeAndTimeoutTests
 
         var startTask = engine.StartAsync();
         await entered.Task;
-        clock.Advance(PhaseTimeout);
+        clock.Advance(defaultStartupTimeout);
         var ex = await Assert.ThrowsAsync<TimeoutException>(() => startTask.WaitAsync(RealGuard));
 
         Assert.Contains(nameof(IPlugin.StartAsync), ex.Message);
         Assert.Equal(PluginState.Faulted, engine.GetPluginState("plugin.slow"));
         Assert.Equal(PluginState.Stopped, engine.GetPluginState("plugin.power"));
         Assert.Contains("stop:plugin.power", timeline);
+        await engine.DisposeAsync().AsTask().WaitAsync(RealGuard);
+    }
+
+    // 验证取消启动对不理会令牌的插件同样生效
+    [Fact]
+    public async Task StartAsync_WhenCancelledAndPluginIgnoresToken_ShouldAbandonAndRollBack()
+    {
+        var timeline = new List<string>();
+        var entered = new TaskCompletionSource();
+        using var cancellation = new CancellationTokenSource();
+        var engine = new KernelEngine(timeProvider: new ManualTimeProvider(BaseTime));
+        engine.RegisterPlugin(() => new RecordingPlugin("plugin.power", timeline));
+        engine.RegisterPlugin(() => new RecordingPlugin(
+            "plugin.deaf",
+            timeline,
+            dependencies: ["plugin.power"],
+            onStart: _ => HangAfterSignal(entered)));
+
+        var startTask = engine.StartAsync(cancellation.Token);
+        await entered.Task;
+        cancellation.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => startTask.WaitAsync(RealGuard));
+
+        Assert.Equal(PluginState.Faulted, engine.GetPluginState("plugin.deaf"));
+        Assert.Equal(PluginState.Stopped, engine.GetPluginState("plugin.power"));
+        Assert.Contains("stop:plugin.power", timeline);
         await engine.DisposeAsync();
     }
 
-    // 验证默认不限制插件启动阶段耗时
+    // 验证启动时限设为无限时不限制初始化耗时
     [Fact]
-    public async Task StartAsync_ByDefault_ShouldNotBoundSlowInitialization()
+    public async Task StartAsync_WhenStartupTimeoutIsInfinite_ShouldNotBoundSlowInitialization()
     {
         var clock = new ManualTimeProvider(BaseTime);
         var entered = new TaskCompletionSource();
         var release = new TaskCompletionSource();
-        var engine = new KernelEngine(timeProvider: clock);
+        var engine = new KernelEngine(
+            timeProvider: clock,
+            options: new KernelOptions { PluginStartupTimeout = Timeout.InfiniteTimeSpan });
         engine.RegisterPlugin(() => new RecordingPlugin(
             "plugin.slow",
             [],
