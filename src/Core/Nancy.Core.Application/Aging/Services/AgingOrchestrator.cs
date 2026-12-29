@@ -97,13 +97,6 @@ public sealed class AgingOrchestrator :
         }
     }
 
-    // 批量中止全部运行中工位并执行安全断电保护
-    public ValueTask AbortAllRunningAsync(CancellationToken cancellationToken = default)
-    {
-        ThrowIfDisposed();
-        return _patrolCoordinator.AbortAllSlotsAsync(cancellationToken);
-    }
-
     // 人工排障确认后解除指定工位的硬件故障锁死
     public void UnlockFaultedSlot(int slotId)
     {
@@ -231,7 +224,7 @@ public sealed class AgingOrchestrator :
     internal ValueTask SuspendRunningForShutdownAsync(CancellationToken cancellationToken = default)
     {
         ThrowIfDisposed();
-        return _patrolCoordinator.AbortAllSlotsAsync(cancellationToken, preserveCheckpoints: true);
+        return _patrolCoordinator.SuspendAllRunningAsync(cancellationToken);
     }
 
     // 统一执行新启动或断点续跑工位上电流程

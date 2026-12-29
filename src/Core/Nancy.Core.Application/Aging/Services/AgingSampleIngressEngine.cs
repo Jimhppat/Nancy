@@ -91,7 +91,8 @@ internal sealed class AgingSampleIngressEngine
         CancellationToken cancellationToken)
     {
         List<Exception>? errors = null;
-        errors = await FinalizeIsolatedAsync(trippedSlot, firstResult, errors, cancellationToken)
+        errors = await _actuator
+            .FinalizeIsolatedAsync(trippedSlot, firstResult, errors, cancellationToken)
             .ConfigureAwait(false);
 
         for (var index = nextIndex; index < samples.Length; index++)
@@ -110,33 +111,14 @@ internal sealed class AgingSampleIngressEngine
 
             if (transitioned)
             {
-                errors = await FinalizeIsolatedAsync(slot, nextResult, errors, cancellationToken)
+                errors = await _actuator
+                    .FinalizeIsolatedAsync(slot, nextResult, errors, cancellationToken)
                     .ConfigureAwait(false);
             }
         }
 
         AgingHardwareActuator.ThrowIfErrors(errors);
         return new BatchIngestReport(accepted, rejected, trips);
-    }
-
-    // 隔离执行单工位断电收尾以防阻断其余通道
-    private async ValueTask<List<Exception>?> FinalizeIsolatedAsync(
-        AgingSlotContext slot,
-        AgingSessionResult result,
-        List<Exception>? errors,
-        CancellationToken cancellationToken)
-    {
-        try
-        {
-            await _actuator.FinalizeWithGateAsync(slot, result, cancellationToken).ConfigureAwait(false);
-        }
-        catch (Exception ex)
-        {
-            errors ??= [];
-            errors.Add(ex);
-        }
-
-        return errors;
     }
 
     // 分类累加单点采样的接收、拒绝或保护动作计数

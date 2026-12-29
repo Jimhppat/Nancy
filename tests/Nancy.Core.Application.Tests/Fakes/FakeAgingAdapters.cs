@@ -121,6 +121,14 @@ internal sealed class FakeCheckpointPort : IAgingCheckpointPort
 {
     public Dictionary<int, AgingSlotCheckpoint> Saved { get; } = [];
 
+    // 返回内存中已持久化的全部检查点快照列表
+    public ValueTask<IReadOnlyList<AgingSlotCheckpoint>> LoadCheckpointsAsync(
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return ValueTask.FromResult<IReadOnlyList<AgingSlotCheckpoint>>([.. Saved.Values]);
+    }
+
     // 批量写入或覆盖各工位最新老化进度检查点
     public ValueTask SaveCheckpointsAsync(
         ReadOnlyMemory<AgingSlotCheckpoint> checkpoints,

@@ -58,10 +58,6 @@ public sealed class TestItemRule
 
     public TimeSpan MaxContinuousFailureDuration { get; }
 
-    // 判定单次采样值是否落入软阈值合格区间
-    public bool IsSatisfiedBy(double value) =>
-        EvaluateReading(value) == SampleReadingGrade.InBounds;
-
     // 按传感器有效性与硬软阈值对采样值分级
     public SampleReadingGrade EvaluateReading(double value)
     {

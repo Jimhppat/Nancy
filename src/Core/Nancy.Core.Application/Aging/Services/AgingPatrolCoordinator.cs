@@ -78,10 +78,8 @@ internal sealed class AgingPatrolCoordinator
         return ValueTask.FromResult(default(PatrolSweepReport));
     }
 
-    // 批量中止全部运行中工位并隔离单通道异常
-    public async ValueTask AbortAllSlotsAsync(
-        CancellationToken cancellationToken,
-        bool preserveCheckpoints = false)
+    // 停机批量切断运行工位电源并保存检查点
+    public async ValueTask SuspendAllRunningAsync(CancellationToken cancellationToken)
     {
         var rawSlots = _slots.RawSlots;
         var nowTimestamp = _timeProvider.GetTimestamp();
@@ -98,7 +96,7 @@ internal sealed class AgingPatrolCoordinator
                 if (slot.TryAbortIfRunning(nowTimestamp, nowUtc, _timeProvider, out var result))
                 {
                     await _actuator
-                        .ExecuteTerminalSideEffectsAsync(slot, result, cancellationToken, preserveCheckpoints)
+                        .ExecuteTerminalSideEffectsAsync(slot, result, cancellationToken, preserveCheckpoint: true)
                         .ConfigureAwait(false);
                 }
             }
@@ -130,7 +128,8 @@ internal sealed class AgingPatrolCoordinator
         AccumulateState(firstState, ref passed, ref failed, ref deviceFault);
 
         List<Exception>? errors = null;
-        errors = await FinalizeIsolatedAsync(firstSlot, firstResult, errors, cancellationToken)
+        errors = await _actuator
+            .FinalizeIsolatedAsync(firstSlot, firstResult, errors, cancellationToken)
             .ConfigureAwait(false);
 
         var rawSlots = _slots.RawSlots;
@@ -151,32 +150,13 @@ internal sealed class AgingPatrolCoordinator
             }
 
             AccumulateState(state, ref passed, ref failed, ref deviceFault);
-            errors = await FinalizeIsolatedAsync(slot, nextResult, errors, cancellationToken)
+            errors = await _actuator
+                .FinalizeIsolatedAsync(slot, nextResult, errors, cancellationToken)
                 .ConfigureAwait(false);
         }
 
         AgingHardwareActuator.ThrowIfErrors(errors);
         return new PatrolSweepReport(passed, failed, deviceFault);
-    }
-
-    // 隔离执行单工位断电收尾以防阻断其余工位
-    private async ValueTask<List<Exception>?> FinalizeIsolatedAsync(
-        AgingSlotContext slot,
-        AgingSessionResult result,
-        List<Exception>? errors,
-        CancellationToken cancellationToken)
-    {
-        try
-        {
-            await _actuator.FinalizeWithGateAsync(slot, result, cancellationToken).ConfigureAwait(false);
-        }
-        catch (Exception ex)
-        {
-            errors ??= [];
-            errors.Add(ex);
-        }
-
-        return errors;
     }
 
     // 分类累加巡检触发的合格、不良与设备故障计数

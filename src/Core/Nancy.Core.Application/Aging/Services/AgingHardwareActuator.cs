@@ -87,6 +87,26 @@ internal sealed class AgingHardwareActuator
         }
     }
 
+    // 隔离执行单工位断电收尾并收集非致命异常
+    public async ValueTask<List<Exception>?> FinalizeIsolatedAsync(
+        AgingSlotContext slot,
+        AgingSessionResult result,
+        List<Exception>? errors,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            await FinalizeWithGateAsync(slot, result, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            errors ??= [];
+            errors.Add(ex);
+        }
+
+        return errors;
+    }
+
     // 在持锁上下文中执行断电重试、急停与归档
     public async ValueTask ExecuteTerminalSideEffectsAsync(
         AgingSlotContext slot,

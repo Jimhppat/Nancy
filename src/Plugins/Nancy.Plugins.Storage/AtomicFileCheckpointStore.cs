@@ -6,7 +6,6 @@ namespace Nancy.Plugins.Storage;
 // 基于刷盘同步、双代备份与原子替换的检查点库
 public sealed class AtomicFileCheckpointStore :
     IAgingCheckpointPort,
-    IAgingCheckpointReaderPort,
     IDisposable
 {
     public const string PrimaryFileName = "checkpoints.dat";

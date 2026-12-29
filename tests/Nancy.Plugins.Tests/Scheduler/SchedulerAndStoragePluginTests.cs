@@ -106,11 +106,11 @@ public sealed class SchedulerAndStoragePluginTests : IDisposable
         await using var secondBoot = BuildKernel();
         await secondBoot.StartAsync();
 
-        var reader = secondBoot.Services.ResolveRequired<IAgingCheckpointReaderPort>();
+        var checkpointPort = secondBoot.Services.ResolveRequired<IAgingCheckpointPort>();
         var control2 = secondBoot.Services.ResolveRequired<IAgingControlPort>();
         var ingress2 = secondBoot.Services.ResolveRequired<IAgingSampleIngressPort>();
 
-        var checkpoints = await reader.LoadCheckpointsAsync();
+        var checkpoints = await checkpointPort.LoadCheckpointsAsync();
         var resumeCp = Assert.Single(checkpoints, c => c.SlotId == 1);
         Assert.Equal("DUT-RESUME", resumeCp.ProductId);
 

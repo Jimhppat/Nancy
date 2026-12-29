@@ -37,7 +37,6 @@ public sealed class LocalStoragePlugin : IPlugin
         await checkpointStore.LoadCheckpointsAsync(cancellationToken).ConfigureAwait(false);
 
         context.Services.Register<IAgingCheckpointPort>(checkpointStore);
-        context.Services.Register<IAgingCheckpointReaderPort>(checkpointStore);
         context.Services.Register<IAgingResultSinkPort>(resultStore);
 
         _checkpointStore = checkpointStore;

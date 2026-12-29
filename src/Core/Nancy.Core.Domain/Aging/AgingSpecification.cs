@@ -1,5 +1,3 @@
-using System.Diagnostics.CodeAnalysis;
-
 namespace Nancy.Core.Domain.Aging;
 
 // 单次老化目标时长、看门狗与必测项规则规格
@@ -55,19 +53,6 @@ public sealed class AgingSpecification
 
         var normalized = NeedsTrim(itemId) ? itemId.Trim() : itemId;
         return _indexMap.TryGetValue(normalized, out itemIndex);
-    }
-
-    // 按测试项标识查找对应的判定规则
-    public bool TryGetRule(string itemId, [NotNullWhen(true)] out TestItemRule? rule)
-    {
-        if (TryGetItemIndex(itemId, out var index))
-        {
-            rule = _rules[index];
-            return true;
-        }
-
-        rule = null;
-        return false;
     }
 
     // 判断字符串首尾是否存在空白字符以避免分配

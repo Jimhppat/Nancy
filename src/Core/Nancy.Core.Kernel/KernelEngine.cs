@@ -128,15 +128,6 @@ public sealed class KernelEngine : IAsyncDisposable
         return GetRequiredRegistration(pluginId).State;
     }
 
-    // 获取全部已注册插件的只读元数据列表
-    public IReadOnlyList<PluginDescriptor> GetRegisteredPlugins()
-    {
-        lock (_registrySync)
-        {
-            return _registrations.Select(item => item.Descriptor).ToArray();
-        }
-    }
-
     // 按拓扑顺序执行两阶段初始化与启动
     public async Task StartAsync(CancellationToken cancellationToken = default)
     {

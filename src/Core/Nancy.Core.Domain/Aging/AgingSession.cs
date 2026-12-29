@@ -108,47 +108,6 @@ public sealed class AgingSession
         return true;
     }
 
-    // 按测试项标识录入单次采样并执行保护判定
-    public AgingState RecordSample(in TestSample sample)
-    {
-        EnsureRunning();
-
-        if (string.IsNullOrWhiteSpace(sample.ItemId))
-        {
-            throw new ArgumentException("Sample ItemId cannot be empty.", nameof(sample));
-        }
-
-        if (!Specification.TryGetItemIndex(sample.ItemId, out var itemIndex))
-        {
-            throw new ArgumentException(
-                $"Test item '{sample.ItemId}' is not defined in specification.",
-                nameof(sample));
-        }
-
-        return RecordSample(itemIndex, sample.Value, sample.Elapsed);
-    }
-
-    // 按测试项索引录入采样，非法输入抛出异常
-    public AgingState RecordSample(int itemIndex, double value, TimeSpan runElapsed)
-    {
-        if (TryRecordSample(itemIndex, value, runElapsed, out var reason))
-        {
-            return State;
-        }
-
-        throw reason switch
-        {
-            SampleRejectReason.NotRunning => new InvalidOperationException(
-                $"Operation requires Running state, but current state is '{State}'."),
-            SampleRejectReason.InvalidItemIndex => new ArgumentOutOfRangeException(
-                nameof(itemIndex),
-                $"Test item index '{itemIndex}' is out of specification bounds."),
-            _ => new ArgumentOutOfRangeException(
-                nameof(runElapsed),
-                "Sample monotonic elapsed duration cannot move backwards.")
-        };
-    }
-
     // 主动巡检防抖超时、看门狗及满时长合格结算
     public AgingState EvaluatePatrol(TimeSpan runElapsed)
     {
@@ -195,17 +154,6 @@ public sealed class AgingSession
 
         CompletedTotalElapsed = GetTotalElapsed(runElapsed);
         TransitionTo(AgingState.Aborted);
-    }
-
-    // 按测试项索引读取当前单项判定状态快照
-    public AgingItemStatus GetItemStatus(int itemIndex)
-    {
-        if ((uint)itemIndex >= (uint)_trackers.Length)
-        {
-            throw new ArgumentOutOfRangeException(nameof(itemIndex));
-        }
-
-        return _trackers[itemIndex].ToStatus();
     }
 
     // 将各测试项状态快照批量拷贝至预分配缓冲区
