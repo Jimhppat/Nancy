@@ -21,7 +21,7 @@
 ## 阶段 3：`Nancy.Core.Domain` 老化测试核心领域层（已完成）
 
 - [x] `Aging/AgingState.cs`、`AgingStateExtensions.cs`、`AgingFaultKind` & `SampleRejectReason`：区分产品不良与传感器/通信设备故障的 6 态流转守卫及无异常拒绝码
-- [x] `Aging/TestItemRule.cs`、`TestSample.cs`、`AgingItemStatus` & `AgingFailureInfo`：软防抖限 + 硬极限 0ms 瞬断双层阈值、非有限读数传感器故障分级与单调时钟快照
+- [x] `Aging/TestItemRule.cs`、`AgingItemStatus` & `AgingFailureInfo`：软防抖限 + 硬极限 0ms 瞬断双层阈值、非有限读数传感器故障分级与单调时钟快照
 - [x] `Aging/AgingSpecification.cs`：目标总时长、采样失联看门狗阈值、必测项唯一校验与整数索引映射
 - [x] `Aging/ItemEvaluationTracker.cs` & `AgingSession.cs`：单调相对耗时计时、断点续跑历史时长累加、无异常热路径采样与看门狗主动巡检聚合根
 - [x] `Nancy.Core.Domain.Tests`：7 项覆盖双层阈值、看门狗与断点续跑的领域测试全部通过

@@ -48,14 +48,14 @@ flowchart TD
 ## 4. 已落地模块：`Nancy.Core.Domain`
 
 - **`Aging/AgingState`、`AgingStateExtensions`、`AgingFaultKind` & `SampleRejectReason`**：定义产品老化 6 阶段状态（`Pending`、`Running`、`Passed`、`Failed`、`DeviceFault`、`Aborted`），区分被测品不良（软限防抖超时 `SoftLimitTimeout`、硬极限 0ms 瞬断 `HardLimitInstantTrip`）与设备链路异常（传感器非法读数 `SensorInvalidReading`、看门狗静默失联 `SampleSilenceTimeout`），并提供无异常拒绝码 `SampleRejectReason`。
-- **`Aging/TestItemRule`、`TestSample` & `AgingItemStatus`**：定义软防抖区间 `[MinValue, MaxValue]`、安全硬极限 `[HardMinValue, HardMaxValue]` 与 `SampleReadingGrade` 四级判定，以及基于单调耗时的 `TestSample` 与 `AgingItemStatus` 值类型快照。
+- **`Aging/TestItemRule` & `AgingItemStatus`**：定义软防抖区间 `[MinValue, MaxValue]`、安全硬极限 `[HardMinValue, HardMaxValue]` 与 `SampleReadingGrade` 四级判定，以及基于单调耗时的 `AgingItemStatus` 值类型快照。
 - **`Aging/AgingSpecification` & `AgingFailureInfo`**：定义目标总时长 `TargetDuration`、可选采样看门狗阈值 `MaxSampleSilenceDuration`、必测项整数索引映射 `TryGetItemIndex` 及单调耗时故障证据快照。
 - **`Aging/ItemEvaluationTracker` & `AgingSession`**：全链路采用单调相对耗时 `TimeSpan` 免疫系统日历校时跳变；支持断点续跑历史时长 `PriorAccumulatedDuration` 累加、无异常热路径采样 `TryRecordSample`、主动看门狗与到期巡检 `EvaluatePatrol` 及批量拷贝单项状态 `CopyItemStatuses`。
 
 ## 5. 已落地模块：`Nancy.Core.Application`
 
 - **`Aging/Models/` & `Aging/Events/`**：定义 24B 非托管单调时钟采样点 `AgingSamplePoint`、无异常通道状态码 `SampleIngestStatus`、批量统计 `BatchIngestReport`、巡检统计 `PatrolSweepReport`、带故障锁死标记的 `AgingSlotSnapshot`、终态归档 `AgingSessionResult`、掉电检查点 `AgingSlotCheckpoint`，以及值类型状态流转事件 `AgingSessionStateChangedEvent` 与硬件锁死告警事件 `AgingSlotHardwareFaultEvent`。
-- **`Aging/Ports/`**：输入端口包含 `IAgingControlPort`、`IAgingSampleIngressPort` 与 `IAgingSnapshotQueryPort`；输出端口包含 `IAgingSlotPowerPort`（上下电与整柜总急停 `EmergencyTripAsync`）、`IAgingResultSinkPort` 与 `IAgingCheckpointPort`。
+- **`Aging/Ports/`**：输入端口包含 `IAgingControlPort`、`IAgingSampleIngressPort` 与 `IAgingSnapshotQueryPort`；输出端口包含 `IAgingSlotPowerPort`（上下电与整柜总急停 `EmergencyTripAsync`）、`IAgingResultSinkPort` 与 `IAgingCheckpointPort`（检查点加载、批量保存与完结清理）。
 - **`Aging/Hardware/`（纯抽象硬件接入与零分配数据管道契约，零具体实现类）**：
   - `HardwareModuleHealth` & `IHardwareModule`：定义硬件模块健康状态枚举（`Offline`、`Online`、`Degraded`、`Faulted`）与基础模块身份契约（`ModuleId`、`ModuleType`、`Health`）。
   - `LogicalChannelTarget`、`IChannelTopology<TAddress>` & `ISlotPowerTopology<TAddress>`：以泛型 `TAddress` 抽象任意模块类型的内部寻址（不预假设整数通道号），规范“模块地址 -> `(SlotId, ItemIndex)`”采集映射与“逻辑工位 -> 模块地址”供电控制寻址契约。
@@ -64,9 +64,8 @@ flowchart TD
 
 ## 6. 已落地模块：`Nancy.Plugins.Storage`
 
-- **`IAgingCheckpointReaderPort`**：提供冷启动加载有效磁盘掉电检查点列表的只读端口 `LoadCheckpointsAsync`。
-- **`CheckpointBinaryCodec` & `AtomicFileCheckpointStore`**：采用 `"NCHK"` 魔数头、版本号与尾部 64 位 FNV-1a 校验和编码检查点；落盘时先向 `checkpoints.tmp` 写入并执行 `Flush(flushToDisk: true)` 物理同步，再将旧主文件轮转为 `checkpoints.bak` 并原子重命名覆盖 `checkpoints.dat`，主文件半写损坏时自动回退至 `.bak` 备份恢复。
-- **`JsonLinesResultSinkStore` & `LocalStoragePlugin`**：复用 `ArrayBufferWriter<byte>` 与 `Utf8JsonWriter` 将终态记录追加同步写入 `aging-results.jsonl`（安全处理 `NaN`/`Infinity` 传感器故障值），并通过 `LocalStoragePlugin`（`nancy.aging.storage.local`）向微内核注册检查点与归档端口。
+- **`CheckpointBinaryCodec` & `AtomicFileCheckpointStore`**：实现 `IAgingCheckpointPort`，采用 `"NCHK"` 魔数头、版本号与尾部 64 位 FNV-1a 校验和编码检查点；落盘时先向 `checkpoints.tmp` 写入并执行 `Flush(flushToDisk: true)` 物理同步，再将旧主文件轮转为 `checkpoints.bak` 并原子重命名覆盖 `checkpoints.dat`，主文件半写损坏时自动回退至 `.bak` 备份恢复。
+- **`JsonLinesResultSinkStore` & `LocalStoragePlugin`**：复用 `ArrayBufferWriter<byte>` 与 `Utf8JsonWriter` 将终态记录追加同步写入 `aging-results.jsonl`（安全处理 `NaN`/`Infinity` 传感器故障值），并通过 `LocalStoragePlugin`（`nancy.aging.storage.local`）向微内核注册 `IAgingCheckpointPort` 与 `IAgingResultSinkPort`。
 
 ## 7. 已落地模块：`Nancy.Plugins.Scheduler`
 
