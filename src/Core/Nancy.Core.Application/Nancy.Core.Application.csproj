@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <RootNamespace>Nancy.Core.Application</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Nancy.Core.Abstractions\Nancy.Core.Abstractions.csproj" />
+    <ProjectReference Include="..\Nancy.Core.Domain\Nancy.Core.Domain.csproj" />
+  </ItemGroup>
+
+</Project>

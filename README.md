@@ -1,3 +1,46 @@
-- 技术栈
--- .net 10,C#14
+# Nancy
 
+基于 .NET 10 构建的高内聚、强解耦模块化内核系统。当前阶段专注于纯后端核心开发，与前端展示层及底层硬件驱动彻底解耦。
+
+## 技术栈
+
+- **运行时与语言**：.NET 10 (`net10.0`)、C# 14（全局启用 `Nullable` 与 `ImplicitUsings`）
+- **单元测试**：xUnit
+
+## 架构设计
+
+核心采用 **微内核（Microkernel）+ 六边形架构（Hexagonal / Ports & Adapters）** 四库正交设计，内核与业务核心均保持零第三方库、零 UI、零具体硬件依赖：
+
+- **领域层（`Nancy.Core.Domain`）**：零依赖最内圈，承载核心实体、值对象、状态机与系统级业务规则。
+- **应用与端口层（`Nancy.Core.Application`）**：引用 `Domain` 与 `Abstractions`，定义六边形输入/输出业务端口（Ports）并编排业务用例流程。
+- **微内核契约层（`Nancy.Core.Abstractions`）**：零依赖，定义插件生命周期契约、内核上下文及服务/事件总线抽象。
+- **微内核引擎层（`Nancy.Core.Kernel`）**：仅依赖 `Abstractions`，负责插件注册、依赖拓扑解析、生命周期状态机编排与内核通信，与具体业务完全解耦。
+- **外围解耦原则**：未来的前端界面（驱动适配器）与硬件设备库（被驱动适配器）均独立于核心之外，仅通过抽象端口与微内核接入。
+
+## 目录结构
+
+```text
+Nancy/
+├── Directory.Build.props                # 统一编译配置 (net10.0 / C# 14 / Nullable)
+├── Nancy.Kernel.slnx                    # 纯后端核心解决方案
+├── src/
+│   └── Core/
+│       ├── Nancy.Core.Domain/           # 核心领域模型与业务规则（零依赖）
+│       ├── Nancy.Core.Application/      # 六边形业务端口 (Ports) 与用例编排
+│       ├── Nancy.Core.Abstractions/     # 纯微内核插件与通信契约（零依赖）
+│       └── Nancy.Core.Kernel/           # 纯微内核引擎实现
+└── tests/
+    └── Nancy.Core.Kernel.Tests/         # 核心单元与集成测试
+```
+
+## 构建与验证
+
+```powershell
+dotnet build Nancy.Kernel.slnx
+dotnet test Nancy.Kernel.slnx
+```
+
+## 分支规范
+
+- `main`：稳定主分支，仅接受验证通过的代码合并。
+- `dev`：日常开发集成分支。

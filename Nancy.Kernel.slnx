@@ -1,0 +1,12 @@
+<Solution>
+  <Folder Name="/src/" />
+  <Folder Name="/src/Core/">
+    <Project Path="src/Core/Nancy.Core.Abstractions/Nancy.Core.Abstractions.csproj" />
+    <Project Path="src/Core/Nancy.Core.Application/Nancy.Core.Application.csproj" />
+    <Project Path="src/Core/Nancy.Core.Domain/Nancy.Core.Domain.csproj" />
+    <Project Path="src/Core/Nancy.Core.Kernel/Nancy.Core.Kernel.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Nancy.Core.Kernel.Tests/Nancy.Core.Kernel.Tests.csproj" />
+  </Folder>
+</Solution>
