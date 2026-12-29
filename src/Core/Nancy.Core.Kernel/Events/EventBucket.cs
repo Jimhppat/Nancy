@@ -1,0 +1,85 @@
+using Nancy.Core.Abstractions.Events;
+
+namespace Nancy.Core.Kernel.Events;
+
+// 事件分桶统一清理契约
+internal interface IEventBucket
+{
+    // 清空当前分桶全部订阅
+    void Clear();
+}
+
+// 按单一事件类型管理订阅快照与无锁派发
+internal sealed class EventBucket<TEvent> : IEventBucket
+    where TEvent : IKernelEvent
+{
+    private sealed class HandlerEntry(Func<TEvent, CancellationToken, ValueTask> handler)
+    {
+        public Func<TEvent, CancellationToken, ValueTask> Handler { get; } = handler;
+    }
+
+    private readonly Lock _sync = new();
+    private HandlerEntry[] _entries = [];
+
+    // 添加订阅处理器并返回唯一退订句柄
+    public IDisposable Add(Func<TEvent, CancellationToken, ValueTask> handler)
+    {
+        var entry = new HandlerEntry(handler);
+
+        lock (_sync)
+        {
+            _entries = [.. _entries, entry];
+        }
+
+        return new EventSubscription(() => Remove(entry));
+    }
+
+    // 基于只读快照无锁顺序派发异步事件
+    public async ValueTask PublishAsync(TEvent kernelEvent, CancellationToken cancellationToken)
+    {
+        var snapshot = Volatile.Read(ref _entries);
+        if (snapshot.Length == 0)
+        {
+            return;
+        }
+
+        foreach (var entry in snapshot)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            await entry.Handler(kernelEvent, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    // 清空当前事件类型下的全部订阅
+    public void Clear()
+    {
+        lock (_sync)
+        {
+            _entries = [];
+        }
+    }
+
+    // 按引用精确移除单个订阅项
+    private void Remove(HandlerEntry target)
+    {
+        lock (_sync)
+        {
+            var index = Array.FindIndex(_entries, item => ReferenceEquals(item, target));
+            if (index < 0)
+            {
+                return;
+            }
+
+            if (_entries.Length == 1)
+            {
+                _entries = [];
+                return;
+            }
+
+            var updated = new HandlerEntry[_entries.Length - 1];
+            Array.Copy(_entries, 0, updated, 0, index);
+            Array.Copy(_entries, index + 1, updated, index, _entries.Length - index - 1);
+            _entries = updated;
+        }
+    }
+}

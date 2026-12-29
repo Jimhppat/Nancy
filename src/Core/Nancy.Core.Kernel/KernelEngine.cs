@@ -1,0 +1,237 @@
+using Nancy.Core.Abstractions.Events;
+using Nancy.Core.Abstractions.Plugins;
+using Nancy.Core.Abstractions.Services;
+using Nancy.Core.Kernel.Events;
+using Nancy.Core.Kernel.Plugins;
+using Nancy.Core.Kernel.Services;
+
+namespace Nancy.Core.Kernel;
+
+// 微内核插件注册与生命周期编排引擎
+public sealed class KernelEngine : IAsyncDisposable
+{
+    private readonly Lock _registrySync = new();
+    private readonly SemaphoreSlim _lifecycleGate = new(1, 1);
+    private readonly List<PluginRegistration> _registrations = [];
+    private readonly Dictionary<string, PluginRegistration> _registrationMap = new(StringComparer.OrdinalIgnoreCase);
+    private readonly IDisposable? _ownedEventBus;
+    private readonly IPluginContext _pluginContext;
+
+    private IReadOnlyList<PluginRegistration>? _orderedRegistrations;
+    private bool _hasBooted;
+    private bool _isRunning;
+    private int _disposed;
+
+    // 初始化内核引擎及服务与事件组件
+    public KernelEngine(IServiceRegistry? services = null, IKernelEventBus? eventBus = null)
+    {
+        Services = services ?? new ServiceRegistry();
+
+        if (eventBus is null)
+        {
+            var defaultBus = new InMemoryKernelEventBus();
+            EventBus = defaultBus;
+            _ownedEventBus = defaultBus;
+        }
+        else
+        {
+            EventBus = eventBus;
+        }
+
+        _pluginContext = new PluginContext(Services, EventBus);
+    }
+
+    public IServiceRegistry Services { get; }
+
+    public IKernelEventBus EventBus { get; }
+
+    // 注册插件实例，启动后禁止动态追加
+    public void RegisterPlugin(IPlugin plugin)
+    {
+        ThrowIfDisposed();
+        var registration = new PluginRegistration(plugin);
+
+        lock (_registrySync)
+        {
+            ThrowIfDisposed();
+
+            if (_hasBooted)
+            {
+                throw new InvalidOperationException("Cannot register plugins after the kernel has started.");
+            }
+
+            if (!_registrationMap.TryAdd(registration.Descriptor.Id, registration))
+            {
+                throw new InvalidOperationException(
+                    $"Plugin '{registration.Descriptor.Id}' is already registered.");
+            }
+
+            _registrations.Add(registration);
+        }
+    }
+
+    // 查询指定标识插件的当前运行状态
+    public PluginState GetPluginState(string pluginId)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(pluginId);
+
+        lock (_registrySync)
+        {
+            if (_registrationMap.TryGetValue(pluginId.Trim(), out var registration))
+            {
+                return registration.State;
+            }
+        }
+
+        throw new KeyNotFoundException($"Plugin '{pluginId}' is not registered.");
+    }
+
+    // 获取全部已注册插件的只读元数据列表
+    public IReadOnlyList<PluginDescriptor> GetRegisteredPlugins()
+    {
+        lock (_registrySync)
+        {
+            return _registrations.Select(item => item.Descriptor).ToArray();
+        }
+    }
+
+    // 按拓扑顺序执行两阶段初始化与启动
+    public async Task StartAsync(CancellationToken cancellationToken = default)
+    {
+        ThrowIfDisposed();
+        await _lifecycleGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+
+        try
+        {
+            ThrowIfDisposed();
+
+            if (_isRunning)
+            {
+                throw new InvalidOperationException("KernelEngine is already running.");
+            }
+
+            var ordered = EnsureOrderedRegistrations();
+            EnsureNoFaultedPlugins(ordered);
+
+            await PluginLifecycleRunner.InitializeAllAsync(ordered, _pluginContext, cancellationToken).ConfigureAwait(false);
+            await PluginLifecycleRunner.StartAllWithRollbackAsync(ordered, cancellationToken).ConfigureAwait(false);
+            _isRunning = true;
+        }
+        finally
+        {
+            _lifecycleGate.Release();
+        }
+    }
+
+    // 按依赖逆序安全停止全部运行中插件
+    public async Task StopAsync(CancellationToken cancellationToken = default)
+    {
+        ThrowIfDisposed();
+        await _lifecycleGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+
+        try
+        {
+            ThrowIfDisposed();
+
+            if (_orderedRegistrations is null)
+            {
+                _isRunning = false;
+                return;
+            }
+
+            var errors = await PluginLifecycleRunner
+                .StopRunningReverseAsync(_orderedRegistrations, cancellationToken)
+                .ConfigureAwait(false);
+            _isRunning = false;
+            PluginLifecycleRunner.ThrowIfErrors(errors);
+        }
+        finally
+        {
+            _lifecycleGate.Release();
+        }
+    }
+
+    // 逆序停机并释放全部插件与内核资源
+    public async ValueTask DisposeAsync()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            return;
+        }
+
+        await _lifecycleGate.WaitAsync().ConfigureAwait(false);
+
+        try
+        {
+            var targets = GetDisposalOrderSnapshot();
+            var stopErrors = await PluginLifecycleRunner
+                .StopRunningReverseAsync(targets, CancellationToken.None)
+                .ConfigureAwait(false);
+            _isRunning = false;
+
+            var disposeErrors = await PluginLifecycleRunner.DisposeAllReverseAsync(targets).ConfigureAwait(false);
+            List<Exception> combined = [.. stopErrors, .. disposeErrors];
+            PluginLifecycleRunner.ThrowIfErrors(combined);
+        }
+        finally
+        {
+            _ownedEventBus?.Dispose();
+            _lifecycleGate.Release();
+            _lifecycleGate.Dispose();
+        }
+    }
+
+    // 冻结注册表并解析拓扑正序插件列表
+    private IReadOnlyList<PluginRegistration> EnsureOrderedRegistrations()
+    {
+        if (_orderedRegistrations is not null)
+        {
+            return _orderedRegistrations;
+        }
+
+        List<PluginRegistration> snapshot;
+        lock (_registrySync)
+        {
+            _hasBooted = true;
+            snapshot = [.. _registrations];
+        }
+
+        var descriptors = snapshot.Select(item => item.Descriptor).ToArray();
+        var sorted = PluginDependencyResolver.ResolveStartupOrder(descriptors);
+        var ordered = sorted.Select(descriptor => _registrationMap[descriptor.Id]).ToArray();
+
+        _orderedRegistrations = ordered;
+        return ordered;
+    }
+
+    // 拦截存在故障插件时的非法启动请求
+    private static void EnsureNoFaultedPlugins(IReadOnlyList<PluginRegistration> registrations)
+    {
+        var faulted = registrations.FirstOrDefault(item => item.State == PluginState.Faulted);
+        if (faulted is not null)
+        {
+            throw new InvalidOperationException(
+                $"Cannot start kernel because plugin '{faulted.Descriptor.Id}' is faulted.");
+        }
+    }
+
+    // 获取销毁阶段应遵循的插件顺序快照
+    private IReadOnlyList<PluginRegistration> GetDisposalOrderSnapshot()
+    {
+        if (_orderedRegistrations is not null)
+        {
+            return _orderedRegistrations;
+        }
+
+        lock (_registrySync)
+        {
+            return [.. _registrations];
+        }
+    }
+
+    // 校验内核实例是否已销毁
+    private void ThrowIfDisposed()
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+    }
+}

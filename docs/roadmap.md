@@ -10,11 +10,15 @@
 - [x] `Events/IKernelEvent.cs` & `IKernelEventBus.cs`：内核异步事件与显式退订总线接口
 - [x] `Plugins/IPluginContext.cs` & `IPlugin.cs`：插件上下文与生命周期主契约
 
-## 阶段 2：`Nancy.Core.Kernel` 微内核引擎与单元测试（下一阶段）
+## 阶段 2：`Nancy.Core.Kernel` 微内核引擎与单元测试（已完成）
 
-- [ ] `Services/ServiceRegistry.cs`：实现 `IServiceRegistry`
-- [ ] `Events/InMemoryKernelEventBus.cs`：实现 `IKernelEventBus` 与 `IDisposable` 退订释放
-- [ ] `Plugins/PluginContext.cs`：实现 `IPluginContext`
-- [ ] `Plugins/PluginDependencyResolver.cs`：基于 `Dependencies` 进行拓扑排序、缺失依赖与循环依赖检测
-- [ ] `KernelEngine.cs`：驱动插件注册、两阶段启动、逆序停机与异常回滚释放
-- [ ] `Nancy.Core.Kernel.Tests`：覆盖状态流转、元数据校验、服务注册、事件总线、依赖排序与生命周期编排测试
+- [x] `Services/ServiceRegistry.cs`：线程安全单例服务注册与解析实现
+- [x] `Events/InMemoryKernelEventBus.cs`、`EventBucket.cs`、`EventSubscription.cs`：无锁快照异步事件总线与幂等退订句柄
+- [x] `Plugins/PluginContext.cs`：受控插件运行上下文实现
+- [x] `Plugins/PluginDependencyResolver.cs`：依赖拓扑排序、缺失依赖与循环依赖检测
+- [x] `Plugins/PluginRegistration.cs`、`PluginLifecycleRunner.cs`、`KernelEngine.cs`：两阶段启动、逆序停机、异常回滚与异步销毁编排
+- [x] `Nancy.Core.Kernel.Tests`：16 项单元测试全部通过
+
+## 阶段 3：`Nancy.Core.Domain` 核心业务规则层（下一阶段）
+
+- [ ] 对齐老化测试当前必需的核心业务规则后按需落地领域模型与单元测试
