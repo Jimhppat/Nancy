@@ -25,7 +25,7 @@ internal sealed class CabinetBatchOperations
     public async Task<int> RecoverPendingCheckpointsAsync(CancellationToken cancellationToken)
     {
         var checkpoints = await _runtime.CheckpointReader.LoadCheckpointsAsync(cancellationToken);
-        var spec = AgingCabinetHostOptions.CreateStandardSpecification(_runtime.Options.DefaultTargetDuration);
+        var spec = _runtime.Profile.CreateSpecification(_runtime.Options.DefaultTargetDuration);
 
         foreach (var cp in checkpoints)
         {
@@ -36,10 +36,10 @@ internal sealed class CabinetBatchOperations
         return checkpoints.Count;
     }
 
-    // 为全部非运行且未锁死工位批量上电启动老化
+    // 按当前项目画像规格为空闲工位批量上电启动
     public async Task StartAllIdleSlotsAsync(CancellationToken cancellationToken)
     {
-        var spec = AgingCabinetHostOptions.CreateStandardSpecification(_runtime.Options.DefaultTargetDuration);
+        var spec = _runtime.Profile.CreateSpecification(_runtime.Options.DefaultTargetDuration);
         var started = 0;
 
         for (var slotId = 0; slotId < _slots.Length; slotId++)
@@ -74,11 +74,11 @@ internal sealed class CabinetBatchOperations
         _alarmFeed.AppendHmiLog("WARN", $"已执行整柜批量断电中止，成功切断 {stopped} 个工位");
     }
 
-    // 人工复位整柜总急停接触器脱扣状态
+    // 人工复位总急停断路器脱扣锁死状态
     public void ResetEmergencyBreaker()
     {
-        _runtime.CabinetController.ResetEmergencyTrip();
-        _alarmFeed.AppendHmiLog("WARN", "人工复位整柜总接触器，主供电回路已恢复");
+        _runtime.FaultDrills?.ResetEmergencyTrip();
+        _alarmFeed.AppendHmiLog("WARN", "人工确认复位整柜总断路器，主回路已恢复");
     }
 
     // 隔离单工位分闸异常以防阻断其余工位断电

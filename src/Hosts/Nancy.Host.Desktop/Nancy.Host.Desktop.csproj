@@ -18,6 +18,7 @@
     <ProjectReference Include="..\..\Core\Nancy.Core.Abstractions\Nancy.Core.Abstractions.csproj" />
     <ProjectReference Include="..\..\Core\Nancy.Core.Application\Nancy.Core.Application.csproj" />
     <ProjectReference Include="..\..\Core\Nancy.Core.Domain\Nancy.Core.Domain.csproj" />
+    <ProjectReference Include="..\..\Core\Nancy.Core.Hardware\Nancy.Core.Hardware.csproj" />
     <ProjectReference Include="..\..\Core\Nancy.Core.Kernel\Nancy.Core.Kernel.csproj" />
     <ProjectReference Include="..\..\Plugins\Nancy.Plugins.Scheduler\Nancy.Plugins.Scheduler.csproj" />
     <ProjectReference Include="..\..\Plugins\Nancy.Plugins.Simulation\Nancy.Plugins.Simulation.csproj" />

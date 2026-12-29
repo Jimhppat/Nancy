@@ -56,7 +56,7 @@ public sealed class MainWindowHeadlessUiTests : IDisposable
         Assert.NotNull(window.FindDescendantOfType<AlarmFeedView>());
 
         await vm.StartAllIdleCommand.ExecuteAsync();
-        await runtime.DaqScanner.ScanOnceAsync();
+        await runtime.Pipeline.RunCycleAsync();
         vm.RefreshSnapshotOnce();
         Dispatcher.UIThread.RunJobs();
 

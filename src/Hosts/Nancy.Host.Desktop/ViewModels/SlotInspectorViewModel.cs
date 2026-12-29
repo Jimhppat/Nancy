@@ -5,7 +5,7 @@ using Nancy.Host.Desktop.Runtime;
 
 namespace Nancy.Host.Desktop.ViewModels;
 
-// 选中工位实时通道检视与上下电控制模型
+// 按项目画像动态生成通道行的单工位检视模型
 public sealed class SlotInspectorViewModel : ObservableObject
 {
     private readonly AgingCabinetRuntime _runtime;
@@ -23,7 +23,7 @@ public sealed class SlotInspectorViewModel : ObservableObject
     private bool _canAbortSelected;
     private bool _canUnlockSelected;
 
-    // 绑定宿主运行时并预分配三通道实时指标行
+    // 按项目画像测试项清单预分配动态通道行
     public SlotInspectorViewModel(
         AgingCabinetRuntime runtime,
         Action<string, string> logAction,
@@ -34,14 +34,20 @@ public sealed class SlotInspectorViewModel : ObservableObject
         _logAction = logAction;
         _requestRefresh = requestRefresh;
         _inputDurationSeconds = Math.Max(5, (int)runtime.Options.DefaultTargetDuration.TotalSeconds);
-        _channels =
-        [
-            new AgingChannelRowViewModel(0, "Voltage", "V"),
-            new AgingChannelRowViewModel(1, "Current", "A"),
-            new AgingChannelRowViewModel(2, "Temperature", "°C")
-        ];
 
-        Drills = new SlotFaultDrillViewModel(runtime, logAction);
+        var items = runtime.Profile.TestItems;
+        _channels = new AgingChannelRowViewModel[items.Count];
+        for (var i = 0; i < items.Count; i++)
+        {
+            var itemId = items[i].ItemId;
+            _channels[i] = new AgingChannelRowViewModel(i, itemId, runtime.Profile.ResolveUnit(itemId));
+        }
+
+        Drills = new SlotFaultDrillViewModel(
+            runtime.Options.SlotCapacity,
+            runtime.FaultDrills,
+            logAction);
+
         StartSlotCommand = new AsyncRelayCommand(
             StartSelectedSlotAsync,
             ex => _logAction("ERR", $"工位启动失败: {ex.Message}"),
@@ -114,14 +120,14 @@ public sealed class SlotInspectorViewModel : ObservableObject
     public void SelectSlot(int slotId, string currentProductId, bool isConfigured)
     {
         _selectedSlotId = slotId;
-        SelectedSlotTitle = $"CH-{slotId + 1:D2} 工位检视与故障演练";
+        SelectedSlotTitle = $"CH-{slotId + 1:D2} 工位检视";
         InputProductId = isConfigured && !string.IsNullOrWhiteSpace(currentProductId)
             ? currentProductId
             : $"DUT-{slotId + 1:D3}";
         Drills.SetTargetSlot(slotId);
     }
 
-    // 原地同步选中工位状态、权限与三通道读数
+    // 原地同步选中工位状态、权限与动态通道读数
     public void SyncSelectedSnapshot(
         bool hasSnapshot,
         in AgingSlotSnapshot snapshot,
@@ -148,33 +154,34 @@ public sealed class SlotInspectorViewModel : ObservableObject
         {
             if (i < itemStatuses.Length)
             {
-                _channels[i].ApplyStatus(in itemStatuses[i], snapshot.Elapsed);
+                ref readonly var st = ref itemStatuses[i];
+                _channels[i].ApplyStatus(in st, _runtime.Profile.ResolveUnit(st.ItemId), snapshot.Elapsed);
             }
         }
     }
 
-    // 按当前输入条码与目标秒数启动选中工位老化
+    // 按当前项目画像规格与目标秒数启动选中工位
     private async Task StartSelectedSlotAsync(CancellationToken cancellationToken)
     {
         var productId = string.IsNullOrWhiteSpace(InputProductId)
             ? $"DUT-{_selectedSlotId + 1:D3}"
             : InputProductId.Trim();
-        var spec = AgingCabinetHostOptions.CreateStandardSpecification(
+        var spec = _runtime.Profile.CreateSpecification(
             TimeSpan.FromSeconds(Math.Max(1, InputDurationSeconds)));
 
         await _runtime.Control.StartSessionAsync(_selectedSlotId, productId, spec, cancellationToken);
-        _logAction("INFO", $"工位 CH-{_selectedSlotId + 1:D2} ({productId}) 已上电启动");
+        _logAction("INFO", $"工位 CH-{_selectedSlotId + 1:D2} ({productId}) 已路由上电启动");
         _requestRefresh();
     }
 
-    // 中止当前选中工位的老化会话并安全切断电源
+    // 中止当前选中工位的老化会话并路由切断电源
     private async Task AbortSelectedSlotAsync(CancellationToken cancellationToken)
     {
         await _runtime.Control.AbortSessionAsync(_selectedSlotId, cancellationToken);
         _requestRefresh();
     }
 
-    // 排障确认后解除工位硬件锁死并清理注入故障
+    // 排障确认后解除工位硬件锁死并清理演练状态
     private void UnlockSelectedSlot()
     {
         Drills.RestoreSelectedNominal();
@@ -199,12 +206,13 @@ public sealed class SlotInspectorViewModel : ObservableObject
         UnlockSlotCommand.NotifyCanExecuteChanged();
     }
 
-    // 重置三通道展示行为初始待机文本
+    // 重置当前项目全部动态通道行为初始待机状态
     private void ResetChannelRows()
     {
-        _channels[0].ResetIdle("Voltage", "V");
-        _channels[1].ResetIdle("Current", "A");
-        _channels[2].ResetIdle("Temperature", "°C");
+        for (var i = 0; i < _channels.Length; i++)
+        {
+            _channels[i].ResetIdle();
+        }
     }
 
     // 格式化选中工位的故障归因或运行正常描述
@@ -217,7 +225,7 @@ public sealed class SlotInspectorViewModel : ObservableObject
 
         if (snapshot.Failure is null)
         {
-            return "全部采样项与硬件链路运行正常";
+            return "全部采样项与硬件模块链路运行正常";
         }
 
         var f = snapshot.Failure;

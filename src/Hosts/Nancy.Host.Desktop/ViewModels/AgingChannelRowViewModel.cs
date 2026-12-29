@@ -8,18 +8,22 @@ namespace Nancy.Host.Desktop.ViewModels;
 // 预分配复用的单通道实时采样指标行视图模型
 public sealed class AgingChannelRowViewModel : ObservableObject
 {
+    private readonly string _defaultItemId;
+    private readonly string _defaultUnit;
     private string _itemId;
     private string _unit;
     private string _valueText = "--";
-    private string _statusText = "未采样";
+    private string _statusText = "未启动";
     private IBrush _statusBrush = AgingStatusPalette.Idle;
 
-    // 初始化定长通道序号、默认测试项名称与单位
-    public AgingChannelRowViewModel(int channelIndex, string defaultItemId, string unit)
+    // 按项目画像测试项名称与单位初始化通道行
+    public AgingChannelRowViewModel(int channelIndex, string defaultItemId, string defaultUnit)
     {
         ChannelIndex = channelIndex;
+        _defaultItemId = defaultItemId;
+        _defaultUnit = defaultUnit;
         _itemId = defaultItemId;
-        _unit = unit;
+        _unit = defaultUnit;
     }
 
     public int ChannelIndex { get; }
@@ -54,11 +58,11 @@ public sealed class AgingChannelRowViewModel : ObservableObject
         private set => SetProperty(ref _statusBrush, value);
     }
 
-    // 原地应用内核拷贝出的单测试项采样快照
-    public void ApplyStatus(in AgingItemStatus status, TimeSpan slotElapsed)
+    // 原地刷新单测试项采样快照与物理量单位
+    public void ApplyStatus(in AgingItemStatus status, string resolvedUnit, TimeSpan slotElapsed)
     {
         ItemId = status.ItemId;
-        Unit = ResolveUnit(status.ItemId);
+        Unit = resolvedUnit;
 
         if (!status.LastValue.HasValue)
         {
@@ -77,7 +81,9 @@ public sealed class AgingChannelRowViewModel : ObservableObject
             return;
         }
 
-        ValueText = $"{raw.ToString("F2", CultureInfo.InvariantCulture)} {Unit}";
+        var formatted = raw.ToString("F2", CultureInfo.InvariantCulture);
+        ValueText = string.IsNullOrEmpty(Unit) ? formatted : $"{formatted} {Unit}";
+
         if (status.HasActiveFailure)
         {
             var dur = status.ActiveFailureStartedElapsed.HasValue
@@ -92,23 +98,13 @@ public sealed class AgingChannelRowViewModel : ObservableObject
         StatusBrush = AgingStatusPalette.Passed;
     }
 
-    // 在切换至空闲工位时重置通道显示占位状态
-    public void ResetIdle(string defaultItemId, string unit)
+    // 切换至空闲工位时按默认测试项重置占位
+    public void ResetIdle()
     {
-        ItemId = defaultItemId;
-        Unit = unit;
+        ItemId = _defaultItemId;
+        Unit = _defaultUnit;
         ValueText = "--";
         StatusText = "未启动";
         StatusBrush = AgingStatusPalette.Idle;
     }
-
-    // 按标准测试项名称推断物理量单位符号
-    private static string ResolveUnit(string itemId) =>
-        itemId switch
-        {
-            "Voltage" => "V",
-            "Current" => "A",
-            "Temperature" => "°C",
-            _ => string.Empty
-        };
 }

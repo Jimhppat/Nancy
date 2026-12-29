@@ -1,14 +1,13 @@
-using Nancy.Core.Domain.Aging;
-
 namespace Nancy.Host.Desktop.Runtime;
 
-// 上位机老化柜宿主运行时装配与节拍参数
+// 宿主存储目录、项目画像与定时节拍配置
 public sealed class AgingCabinetHostOptions
 {
-    // 初始化上位机老化柜容量、目录与定时节拍
+    // 初始化目录、可插拔项目画像与调度周期
     public AgingCabinetHostOptions(
         string? storageDirectory = null,
         int slotCapacity = 16,
+        AgingProjectProfile? projectProfile = null,
         TimeSpan? uiRefreshInterval = null,
         TimeSpan? daqScanInterval = null,
         TimeSpan? patrolInterval = null,
@@ -16,7 +15,8 @@ public sealed class AgingCabinetHostOptions
         TimeSpan? defaultTargetDuration = null,
         bool enableAutoBackgroundLoops = true)
     {
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(slotCapacity);
+        Profile = projectProfile ?? DefaultSimulatedProfileFactory.Create(slotCapacity);
+        SlotCapacity = Profile.Topology.SlotCapacity;
 
         StorageDirectory = string.IsNullOrWhiteSpace(storageDirectory)
             ? Path.Combine(
@@ -24,7 +24,6 @@ public sealed class AgingCabinetHostOptions
                 "Nancy",
                 "CabinetData")
             : storageDirectory;
-        SlotCapacity = slotCapacity;
         UiRefreshInterval = ValidatePositive(uiRefreshInterval ?? TimeSpan.FromMilliseconds(150), nameof(uiRefreshInterval));
         DaqScanInterval = ValidatePositive(daqScanInterval ?? TimeSpan.FromMilliseconds(100), nameof(daqScanInterval));
         PatrolInterval = ValidatePositive(patrolInterval ?? TimeSpan.FromMilliseconds(200), nameof(patrolInterval));
@@ -32,6 +31,8 @@ public sealed class AgingCabinetHostOptions
         DefaultTargetDuration = ValidatePositive(defaultTargetDuration ?? TimeSpan.FromSeconds(60), nameof(defaultTargetDuration));
         EnableAutoBackgroundLoops = enableAutoBackgroundLoops;
     }
+
+    public AgingProjectProfile Profile { get; }
 
     public string StorageDirectory { get; }
 
@@ -48,42 +49,6 @@ public sealed class AgingCabinetHostOptions
     public TimeSpan DefaultTargetDuration { get; }
 
     public bool EnableAutoBackgroundLoops { get; }
-
-    // 构建包含电压、电流与温度双层阈值的规格
-    public static AgingSpecification CreateStandardSpecification(
-        TimeSpan targetDuration,
-        TimeSpan? maxSilenceDuration = null)
-    {
-        TestItemRule[] rules =
-        [
-            new(
-                "Voltage",
-                minValue: 4.75,
-                maxValue: 5.25,
-                maxContinuousFailureDuration: TimeSpan.FromSeconds(1.5),
-                hardMinValue: 4.20,
-                hardMaxValue: 5.80),
-            new(
-                "Current",
-                minValue: 0.80,
-                maxValue: 1.50,
-                maxContinuousFailureDuration: TimeSpan.FromSeconds(1.5),
-                hardMinValue: 0.10,
-                hardMaxValue: 2.50),
-            new(
-                "Temperature",
-                minValue: 20.0,
-                maxValue: 75.0,
-                maxContinuousFailureDuration: TimeSpan.FromSeconds(2.0),
-                hardMinValue: 0.0,
-                hardMaxValue: 95.0)
-        ];
-
-        return new AgingSpecification(
-            targetDuration,
-            rules,
-            maxSilenceDuration ?? TimeSpan.FromSeconds(2.5));
-    }
 
     // 校验时间间隔参数必须严格大于零
     private static TimeSpan ValidatePositive(TimeSpan value, string paramName)

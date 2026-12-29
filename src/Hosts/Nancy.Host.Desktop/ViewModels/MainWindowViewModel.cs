@@ -18,9 +18,10 @@ public sealed class MainWindowViewModel : ObservableObject, IAsyncDisposable
 
     private PeriodicTimer? _refreshTimer;
     private Task? _refreshTask;
+    private int _installedModuleCount;
     private int _disposed;
 
-    // 装配运行时、预分配工位缓冲并绑定全局命令
+    // 装配运行时、按项目画像预分配缓冲并绑定命令
     public MainWindowViewModel(
         AgingCabinetRuntime runtime,
         IUiDispatcher? dispatcher = null)
@@ -30,9 +31,11 @@ public sealed class MainWindowViewModel : ObservableObject, IAsyncDisposable
         _runtime = runtime;
         _dispatcher = dispatcher ?? AvaloniaUiDispatcher.Instance;
         var capacity = runtime.Options.SlotCapacity;
+        var itemCapacity = runtime.Profile.TestItems.Count;
 
+        ProjectTitle = runtime.Profile.ProjectName;
         _snapshotBuffer = new AgingSlotSnapshot[capacity];
-        _itemBuffer = new AgingItemStatus[AgingCabinetRuntime.SimulatedChannelCount];
+        _itemBuffer = new AgingItemStatus[itemCapacity];
         _slots = new AgingSlotCardViewModel[capacity];
         for (var i = 0; i < capacity; i++)
         {
@@ -79,6 +82,14 @@ public sealed class MainWindowViewModel : ObservableObject, IAsyncDisposable
         });
     }
 
+    public string ProjectTitle { get; }
+
+    public int InstalledModuleCount
+    {
+        get => _installedModuleCount;
+        private set => SetProperty(ref _installedModuleCount, value);
+    }
+
     public CabinetSummaryViewModel Summary { get; }
 
     public IReadOnlyList<AgingSlotCardViewModel> Slots => _slots;
@@ -95,7 +106,7 @@ public sealed class MainWindowViewModel : ObservableObject, IAsyncDisposable
 
     public RelayCommand ResetEmergencyBreakerCommand { get; }
 
-    // 启动微内核、绑定告警流、检测检查点并开启轮询
+    // 启动内核与采集管道、校验拓扑并开启轮询
     public async Task InitializeAsync(CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
@@ -103,15 +114,18 @@ public sealed class MainWindowViewModel : ObservableObject, IAsyncDisposable
 
         AlarmFeed.AttachEventBus(_runtime.EventBus);
         var checkpoints = await _runtime.CheckpointReader.LoadCheckpointsAsync(cancellationToken);
+        var moduleCount = _runtime.ModuleRegistry.Modules.Count;
+
         await _dispatcher.InvokeAsync(() =>
         {
+            InstalledModuleCount = moduleCount;
             Summary.PendingCheckpointCount = checkpoints.Count;
             RecoverCheckpointsCommand.NotifyCanExecuteChanged();
             AlarmFeed.AppendHmiLog(
                 checkpoints.Count > 0 ? "WARN" : "INFO",
                 checkpoints.Count > 0
-                    ? $"检测到 {checkpoints.Count} 个未完结掉电检查点，可一键续跑"
-                    : "微内核与五插件闭环就绪，定长工位矩阵已预分配");
+                    ? $"已装载 {moduleCount} 个硬件模块，检测到 {checkpoints.Count} 个掉电检查点"
+                    : $"硬件契约与0GC数据管道就绪，已装载 {moduleCount} 个硬件模块");
             RefreshSnapshotOnce();
         });
 
@@ -169,13 +183,8 @@ public sealed class MainWindowViewModel : ObservableObject, IAsyncDisposable
             }
         }
 
-        Summary.UpdateCounts(
-            running,
-            passed,
-            failed,
-            deviceFault,
-            locked,
-            _runtime.CabinetController.IsEmergencyTripped);
+        var isTripped = _runtime.FaultDrills?.IsEmergencyTripped ?? false;
+        Summary.UpdateCounts(running, passed, failed, deviceFault, locked, isTripped);
 
         var itemCount = hasSelectedSnapshot
             ? _runtime.SnapshotQuery.CopyItemStatuses(selectedId, _itemBuffer)
