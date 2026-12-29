@@ -1,8 +1,9 @@
 using System.Buffers.Binary;
+using Nancy.Core.Application.Aging.Hardware;
 using Nancy.Core.Application.Aging.Models;
 using Nancy.Core.Application.Aging.Ports;
 
-namespace Nancy.Core.Hardware.Tests;
+namespace Nancy.Core.Application.Tests.Aging.Hardware;
 
 // 模块类型A：从站与寄存器寻址结构
 internal readonly record struct RegisterAddress(byte SlaveId, ushort Register);
@@ -65,7 +66,7 @@ internal sealed class BinaryPacketDecoder(
     }
 }
 
-// 读写共用半双工总线的串口模块管道实现
+// 读写共用半双工总线的串口模块管道测试桩
 internal sealed class HalfDuplexPacketPipeline(
     RegisterTopology topology,
     TimeProvider clock) : IHardwareModule, IAcquisitionPipeline, IAgingSlotPowerPort
@@ -155,7 +156,7 @@ internal sealed class SimpleCanTopology(
         map.TryGetValue(moduleAddress, out target);
 }
 
-// 解码CAN结构报文的异构模块管道实现
+// 解码CAN结构报文的异构模块管道测试桩
 internal sealed class CanModulePipeline(
     IChannelTopology<CanSignalAddress> topology) :
     IAcquisitionPipeline,

@@ -1,4 +1,4 @@
-namespace Nancy.Core.Hardware;
+namespace Nancy.Core.Application.Aging.Hardware;
 
 // 硬件功能模块运行期通信与在线健康状态
 public enum HardwareModuleHealth

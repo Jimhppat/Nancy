@@ -1,4 +1,4 @@
-namespace Nancy.Core.Hardware;
+namespace Nancy.Core.Application.Aging.Hardware;
 
 // 逻辑工位供电解析为模块寻址的拓扑契约
 public interface ISlotPowerTopology<TAddress>

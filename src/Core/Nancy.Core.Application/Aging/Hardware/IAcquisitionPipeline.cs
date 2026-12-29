@@ -1,7 +1,7 @@
 using Nancy.Core.Application.Aging.Models;
 using Nancy.Core.Application.Aging.Ports;
 
-namespace Nancy.Core.Hardware;
+namespace Nancy.Core.Application.Aging.Hardware;
 
 // 具体模块类型实现的采集与投递管道契约
 public interface IAcquisitionPipeline : IAsyncDisposable

@@ -1,8 +1,9 @@
+using Nancy.Core.Application.Aging.Hardware;
 using Nancy.Core.Application.Aging.Services;
 using Nancy.Core.Domain.Aging;
 using Nancy.Core.Kernel.Events;
 
-namespace Nancy.Core.Hardware.Tests;
+namespace Nancy.Core.Application.Tests.Aging.Hardware;
 
 // 验证抽象管道在异构模块类型下的零分配表现
 public sealed class AbstractHardwarePipelineTests

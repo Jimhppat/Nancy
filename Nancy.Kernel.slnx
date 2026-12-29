@@ -4,23 +4,16 @@
     <Project Path="src/Core/Nancy.Core.Abstractions/Nancy.Core.Abstractions.csproj" />
     <Project Path="src/Core/Nancy.Core.Application/Nancy.Core.Application.csproj" />
     <Project Path="src/Core/Nancy.Core.Domain/Nancy.Core.Domain.csproj" />
-    <Project Path="src/Core/Nancy.Core.Hardware/Nancy.Core.Hardware.csproj" />
     <Project Path="src/Core/Nancy.Core.Kernel/Nancy.Core.Kernel.csproj" />
   </Folder>
   <Folder Name="/src/Plugins/">
     <Project Path="src/Plugins/Nancy.Plugins.Scheduler/Nancy.Plugins.Scheduler.csproj" />
-    <Project Path="src/Plugins/Nancy.Plugins.Simulation/Nancy.Plugins.Simulation.csproj" />
     <Project Path="src/Plugins/Nancy.Plugins.Storage/Nancy.Plugins.Storage.csproj" />
-  </Folder>
-  <Folder Name="/src/Hosts/">
-    <Project Path="src/Hosts/Nancy.Host.Desktop/Nancy.Host.Desktop.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Nancy.Core.Application.Tests/Nancy.Core.Application.Tests.csproj" />
     <Project Path="tests/Nancy.Core.Domain.Tests/Nancy.Core.Domain.Tests.csproj" />
-    <Project Path="tests/Nancy.Core.Hardware.Tests/Nancy.Core.Hardware.Tests.csproj" />
     <Project Path="tests/Nancy.Core.Kernel.Tests/Nancy.Core.Kernel.Tests.csproj" />
-    <Project Path="tests/Nancy.Host.Desktop.Tests/Nancy.Host.Desktop.Tests.csproj" />
     <Project Path="tests/Nancy.Plugins.Tests/Nancy.Plugins.Tests.csproj" />
   </Folder>
 </Solution>

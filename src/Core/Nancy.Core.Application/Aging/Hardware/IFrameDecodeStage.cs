@@ -1,6 +1,6 @@
 using Nancy.Core.Application.Aging.Models;
 
-namespace Nancy.Core.Hardware;
+namespace Nancy.Core.Application.Aging.Hardware;
 
 // 原始帧零分配解码为采样点的抽象管道段
 public interface IFrameDecodeStage<TRawFrame>
