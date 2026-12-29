@@ -227,6 +227,13 @@ public sealed class AgingOrchestrator :
     internal void SetAcceptingSessions(bool enabled) =>
         Volatile.Write(ref _acceptingSessions, enabled ? 1 : 0);
 
+    // 停机断电保护并保存运行中最新检查点
+    internal ValueTask SuspendRunningForShutdownAsync(CancellationToken cancellationToken = default)
+    {
+        ThrowIfDisposed();
+        return _patrolCoordinator.AbortAllSlotsAsync(cancellationToken, preserveCheckpoints: true);
+    }
+
     // 统一执行新启动或断点续跑工位上电流程
     private async ValueTask StartOrResumeCoreAsync(
         int slotId,

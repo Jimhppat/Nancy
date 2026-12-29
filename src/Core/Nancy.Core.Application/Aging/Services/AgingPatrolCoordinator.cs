@@ -79,7 +79,9 @@ internal sealed class AgingPatrolCoordinator
     }
 
     // 批量中止全部运行中工位并隔离单通道异常
-    public async ValueTask AbortAllSlotsAsync(CancellationToken cancellationToken)
+    public async ValueTask AbortAllSlotsAsync(
+        CancellationToken cancellationToken,
+        bool preserveCheckpoints = false)
     {
         var rawSlots = _slots.RawSlots;
         var nowTimestamp = _timeProvider.GetTimestamp();
@@ -95,7 +97,8 @@ internal sealed class AgingPatrolCoordinator
             {
                 if (slot.TryAbortIfRunning(nowTimestamp, nowUtc, _timeProvider, out var result))
                 {
-                    await _actuator.ExecuteTerminalSideEffectsAsync(slot, result, cancellationToken)
+                    await _actuator
+                        .ExecuteTerminalSideEffectsAsync(slot, result, cancellationToken, preserveCheckpoints)
                         .ConfigureAwait(false);
                 }
             }

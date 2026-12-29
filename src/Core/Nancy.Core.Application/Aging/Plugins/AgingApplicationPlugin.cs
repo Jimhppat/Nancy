@@ -71,7 +71,7 @@ public sealed class AgingApplicationPlugin : IPlugin
         return Task.CompletedTask;
     }
 
-    // 封闭新会话入口并中止运行中工位执行断电
+    // 封闭入口、安全断电并保存运行中检查点
     public Task StopAsync(CancellationToken cancellationToken = default)
     {
         if (_orchestrator is null)
@@ -80,7 +80,7 @@ public sealed class AgingApplicationPlugin : IPlugin
         }
 
         _orchestrator.SetAcceptingSessions(false);
-        return _orchestrator.AbortAllRunningAsync(cancellationToken).AsTask();
+        return _orchestrator.SuspendRunningForShutdownAsync(cancellationToken).AsTask();
     }
 
     // 异步等待工位收尾并释放编排器并发资源

@@ -91,14 +91,16 @@ internal sealed class AgingHardwareActuator
     public async ValueTask ExecuteTerminalSideEffectsAsync(
         AgingSlotContext slot,
         AgingSessionResult result,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool preserveCheckpoint = false)
     {
         var errors = new List<Exception>();
 
         try
         {
             await ExecutePowerOffWithEscalationAsync(slot, result.ProductId, errors).ConfigureAwait(false);
-            await SyncCheckpointOnTerminalAsync(result, errors, cancellationToken).ConfigureAwait(false);
+            await SyncCheckpointOnTerminalAsync(result, errors, preserveCheckpoint, cancellationToken)
+                .ConfigureAwait(false);
             await RecordResultSafeAsync(result, errors, cancellationToken).ConfigureAwait(false);
             await PublishStateChangedSafeAsync(result, errors, cancellationToken).ConfigureAwait(false);
         }
@@ -158,10 +160,11 @@ internal sealed class AgingHardwareActuator
         }
     }
 
-    // 设备故障保存最新检查点，其余终态执行清理
+    // 停机或设备故障保留检查点，其余终态执行清理
     private async ValueTask SyncCheckpointOnTerminalAsync(
         AgingSessionResult result,
         List<Exception> errors,
+        bool preserveCheckpoint,
         CancellationToken cancellationToken)
     {
         if (_checkpointPort is null)
@@ -171,7 +174,7 @@ internal sealed class AgingHardwareActuator
 
         try
         {
-            if (result.FinalState == AgingState.DeviceFault)
+            if (preserveCheckpoint || result.FinalState == AgingState.DeviceFault)
             {
                 AgingSlotCheckpoint[] snapshot =
                 [

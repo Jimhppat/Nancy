@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <RootNamespace>Nancy.Plugins.Simulation</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\Core\Nancy.Core.Abstractions\Nancy.Core.Abstractions.csproj" />
+    <ProjectReference Include="..\..\Core\Nancy.Core.Application\Nancy.Core.Application.csproj" />
+    <ProjectReference Include="..\..\Core\Nancy.Core.Domain\Nancy.Core.Domain.csproj" />
+  </ItemGroup>
+
+</Project>
