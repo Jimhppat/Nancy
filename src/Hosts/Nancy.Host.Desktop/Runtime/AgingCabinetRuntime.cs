@@ -1,9 +1,8 @@
 using Nancy.Core.Abstractions.Events;
+using Nancy.Core.Application.Aging.Models;
 using Nancy.Core.Application.Aging.Plugins;
 using Nancy.Core.Application.Aging.Ports;
-using Nancy.Core.Hardware.Pipeline;
-using Nancy.Core.Hardware.Plugins;
-using Nancy.Core.Hardware.Registry;
+using Nancy.Core.Hardware;
 using Nancy.Core.Kernel;
 using Nancy.Plugins.Scheduler;
 using Nancy.Plugins.Storage;
@@ -17,7 +16,7 @@ public sealed class AgingCabinetRuntime : IAsyncDisposable
     private int _started;
     private int _disposed;
 
-    // 按项目画像装载模块、拓扑与0GC采集管道
+    // 按画像装载模块插件、应用层与调度器
     public AgingCabinetRuntime(
         AgingCabinetHostOptions? options = null,
         TimeProvider? timeProvider = null)
@@ -28,23 +27,18 @@ public sealed class AgingCabinetRuntime : IAsyncDisposable
         _engine = new KernelEngine();
 
         _engine.RegisterPlugin(() => new LocalStoragePlugin(Options.StorageDirectory));
-        _engine.RegisterPlugin(() => new HardwareRegistryPlugin());
 
-        foreach (var moduleFactory in profile.ModulePluginFactories)
+        var pollInterval = Options.EnableAutoBackgroundLoops ? Options.DaqScanInterval : (TimeSpan?)null;
+        foreach (var factory in profile.HardwarePluginBuilder(pollInterval, clock))
         {
-            _engine.RegisterPlugin(moduleFactory);
+            _engine.RegisterPlugin(factory);
         }
 
-        _engine.RegisterPlugin(() => new HardwareInfrastructurePlugin(
-            profile.Topology,
-            profile.ModulePluginIds));
+        List<string> appDeps = [LocalStoragePlugin.DefaultPluginId, .. profile.PowerProviderPluginIds];
         _engine.RegisterPlugin(() => new AgingApplicationPlugin(
-            dependencies: [LocalStoragePlugin.DefaultPluginId, HardwareInfrastructurePlugin.DefaultPluginId],
+            dependencies: appDeps,
             timeProvider: clock,
-            slotCapacity: profile.Topology.SlotCapacity));
-        _engine.RegisterPlugin(() => new HardwarePipelinePlugin(
-            autoPollInterval: Options.EnableAutoBackgroundLoops ? Options.DaqScanInterval : null,
-            timeProvider: clock));
+            slotCapacity: profile.SlotCapacity));
 
         if (Options.EnableAutoBackgroundLoops)
         {
@@ -61,9 +55,11 @@ public sealed class AgingCabinetRuntime : IAsyncDisposable
 
     public IKernelEventBus EventBus => _engine.EventBus;
 
-    public IHardwareModuleRegistry ModuleRegistry { get; private set; } = null!;
+    public IReadOnlyList<IHardwareModule> Modules { get; private set; } = [];
 
-    public IHardwareAcquisitionPipeline Pipeline { get; private set; } = null!;
+    public IAcquisitionPipeline Pipeline { get; private set; } = null!;
+
+    public IAgingSampleIngressPort SampleIngress { get; private set; } = null!;
 
     public IAgingControlPort Control { get; private set; } = null!;
 
@@ -73,7 +69,7 @@ public sealed class AgingCabinetRuntime : IAsyncDisposable
 
     public IFaultDrillController? FaultDrills => Profile.FaultDrillController;
 
-    // 启动微内核插件拓扑并解析框架标准契约端口
+    // 启动微内核并解析抽象硬件与业务端口
     public async Task StartAsync(CancellationToken cancellationToken = default)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
@@ -84,12 +80,23 @@ public sealed class AgingCabinetRuntime : IAsyncDisposable
 
         await _engine.StartAsync(cancellationToken).ConfigureAwait(false);
 
-        ModuleRegistry = _engine.Services.ResolveRequired<IHardwareModuleRegistry>();
-        Pipeline = _engine.Services.ResolveRequired<IHardwareAcquisitionPipeline>();
+        if (_engine.Services.TryResolve<IReadOnlyList<IHardwareModule>>(out var modules) &&
+            modules is not null)
+        {
+            Modules = modules;
+        }
+
+        Pipeline = _engine.Services.ResolveRequired<IAcquisitionPipeline>();
+        SampleIngress = _engine.Services.ResolveRequired<IAgingSampleIngressPort>();
         Control = _engine.Services.ResolveRequired<IAgingControlPort>();
         SnapshotQuery = _engine.Services.ResolveRequired<IAgingSnapshotQueryPort>();
         CheckpointReader = _engine.Services.ResolveRequired<IAgingCheckpointReaderPort>();
     }
+
+    // 单步驱动当前采集管道执行一次投递
+    public ValueTask<BatchIngestReport> StepPipelineOnceAsync(
+        CancellationToken cancellationToken = default) =>
+        Pipeline.StepOnceAsync(SampleIngress, cancellationToken);
 
     // 逆序停管道、断电存检查点并释放微内核
     public async ValueTask DisposeAsync()

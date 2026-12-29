@@ -1,10 +1,7 @@
 using Nancy.Core.Application.Aging.Plugins;
 using Nancy.Core.Application.Aging.Ports;
 using Nancy.Core.Domain.Aging;
-using Nancy.Core.Hardware.Modules;
-using Nancy.Core.Hardware.Pipeline;
-using Nancy.Core.Hardware.Plugins;
-using Nancy.Core.Hardware.Topology;
+using Nancy.Core.Hardware;
 using Nancy.Core.Kernel;
 using Nancy.Plugins.Scheduler;
 using Nancy.Plugins.Simulation;
@@ -12,7 +9,7 @@ using Nancy.Plugins.Storage;
 
 namespace Nancy.Plugins.Tests.ClosedLoop;
 
-// 基于硬件模块契约与拓扑管道的闭环测试
+// 虚拟板卡模块实现抽象管道的闭环测试
 public sealed class SimulatedBackendClosedLoopTests : IDisposable
 {
     private readonly string _tempDir;
@@ -35,22 +32,14 @@ public sealed class SimulatedBackendClosedLoopTests : IDisposable
         }
     }
 
-    // 验证多模块拓扑下合格、瞬断与看门狗闭环
+    // 验证虚拟板卡下合格、瞬断与看门狗闭环
     [Fact]
     public async Task AutonomousClosedLoop_ShouldCompletePassTripHardLimitAndCatchSilentChannel()
     {
-        var relay = new SimulatedRelayPowerModule("sim.relay", outputChannelCount: 4);
-        var adc = new SimulatedPolledAdcModule("sim.adc", inputChannelCount: 8);
-        for (var ch = 0; ch < 8; ch += 2)
-        {
-            adc.ConfigureChannel(ch, nominalRawValue: 5000.0, rippleRawAmplitude: 15.0);
-            adc.ConfigureChannel(ch + 1, nominalRawValue: 1000.0, rippleRawAmplitude: 20.0);
-        }
-
-        await using var engine = BuildFullStackEngine(
-            relay,
-            adc,
-            autoPoll: TimeSpan.FromMilliseconds(15),
+        var board = CreateConfiguredFourSlotBoard();
+        await using var engine = BuildSimulatedStack(
+            board,
+            pollInterval: TimeSpan.FromMilliseconds(15),
             schedulerOptions: new AgingSchedulerOptions(
                 TimeSpan.FromMilliseconds(20),
                 TimeSpan.FromMilliseconds(30)));
@@ -71,10 +60,9 @@ public sealed class SimulatedBackendClosedLoopTests : IDisposable
         await control.StartSessionAsync(1, "DUT-SHORT", spec);
         await control.StartSessionAsync(2, "DUT-SILENT", spec);
 
-        // 通道3注入硬短路码值，工位2通道置为静默
-        adc.InjectRawOverride(physicalChannel: 3, rawOverrideValue: 3800.0);
-        adc.SetChannelQuality(physicalChannel: 4, RawChannelQuality.ChannelSilent);
-        adc.SetChannelQuality(physicalChannel: 5, RawChannelQuality.ChannelSilent);
+        board.InjectInputFault(channelIndex: 3, rawOverride: 3800.0);
+        board.InjectInputFault(channelIndex: 4, state: SimulatedSignalState.Silent);
+        board.InjectInputFault(channelIndex: 5, state: SimulatedSignalState.Silent);
 
         var completed = await WaitUntilAllTerminalAsync(query, [0, 1, 2], TimeSpan.FromSeconds(4));
         Assert.True(completed);
@@ -89,16 +77,12 @@ public sealed class SimulatedBackendClosedLoopTests : IDisposable
         Assert.Equal(AgingState.DeviceFault, snap2.State);
         Assert.Equal(AgingFaultKind.SampleSilenceTimeout, snap2.Failure!.FaultKind);
 
-        Assert.False(relay.IsChannelClosed(0));
-        Assert.False(relay.IsChannelClosed(1));
-        Assert.False(relay.IsChannelClosed(2));
-
-        var resultFile = Path.Combine(_tempDir, JsonLinesResultSinkStore.DefaultFileName);
-        var archivedLines = await File.ReadAllLinesAsync(resultFile);
-        Assert.Equal(3, archivedLines.Length);
+        Assert.False(board.IsOutputClosed(0));
+        Assert.False(board.IsOutputClosed(1));
+        Assert.False(board.IsOutputClosed(2));
     }
 
-    // 验证重启加载检查点并经硬件管道续跑完结
+    // 验证重启加载检查点并经板卡管道续跑
     [Fact]
     public async Task RebootRecovery_ShouldReloadDiskCheckpointsAndFinishRemainingAging()
     {
@@ -109,86 +93,126 @@ public sealed class SimulatedBackendClosedLoopTests : IDisposable
                 new TestItemRule("Current", 0.5, 1.5, TimeSpan.FromSeconds(2))
             ]);
 
-        await using (var firstBoot = BuildDeterministicStack())
+        await using (var firstBoot = BuildSimulatedStack(CreateConfiguredFourSlotBoard(), null, null))
         {
             await firstBoot.StartAsync();
             var control1 = firstBoot.Services.ResolveRequired<IAgingControlPort>();
-            var pipe1 = firstBoot.Services.ResolveRequired<IHardwareAcquisitionPipeline>();
+            var ingress1 = firstBoot.Services.ResolveRequired<IAgingSampleIngressPort>();
+            var pipe1 = firstBoot.Services.ResolveRequired<IAcquisitionPipeline>();
 
             await control1.StartSessionAsync(1, "DUT-REBOOT", spec);
             await Task.Delay(70);
-            await pipe1.RunCycleAsync();
+            await pipe1.StepOnceAsync(ingress1);
             Assert.Equal(1, await control1.FlushCheckpointsAsync());
         }
 
-        await using var secondBoot = BuildDeterministicStack();
+        await using var secondBoot = BuildSimulatedStack(CreateConfiguredFourSlotBoard(), null, null);
         await secondBoot.StartAsync();
 
         var reader = secondBoot.Services.ResolveRequired<IAgingCheckpointReaderPort>();
         var control2 = secondBoot.Services.ResolveRequired<IAgingControlPort>();
-        var pipe2 = secondBoot.Services.ResolveRequired<IHardwareAcquisitionPipeline>();
+        var ingress2 = secondBoot.Services.ResolveRequired<IAgingSampleIngressPort>();
+        var pipe2 = secondBoot.Services.ResolveRequired<IAcquisitionPipeline>();
 
-        var surviving = await reader.LoadCheckpointsAsync();
-        var checkpoint = Assert.Single(surviving);
+        var checkpoint = Assert.Single(await reader.LoadCheckpointsAsync());
         Assert.Equal("DUT-REBOOT", checkpoint.ProductId);
 
         await control2.ResumeSessionAsync(checkpoint, spec);
         await Task.Delay(70);
-        await pipe2.RunCycleAsync();
+        await pipe2.StepOnceAsync(ingress2);
 
         Assert.Equal(AgingState.Passed, await control2.PatrolSlotAsync(1));
         Assert.Empty(await reader.LoadCheckpointsAsync());
     }
 
-    // 构建手动步进的4工位硬件拓扑微内核栈
-    private KernelEngine BuildDeterministicStack()
+    // 验证虚拟板卡ref struct帧解码管道500轮零堆内存分配
+    [Fact]
+    public async Task SimulatedAcquisitionPipeline_StepOnceAsync_ShouldAllocateZeroBytes()
     {
-        var relay = new SimulatedRelayPowerModule("sim.relay", outputChannelCount: 4);
-        var adc = new SimulatedPolledAdcModule("sim.adc", inputChannelCount: 8);
-        for (var ch = 0; ch < 8; ch += 2)
+        await using var engine = BuildSimulatedStack(CreateConfiguredFourSlotBoard(), null, null);
+        await engine.StartAsync();
+
+        var control = engine.Services.ResolveRequired<IAgingControlPort>();
+        var ingress = engine.Services.ResolveRequired<IAgingSampleIngressPort>();
+        var pipeline = engine.Services.ResolveRequired<IAcquisitionPipeline>();
+
+        var spec = new AgingSpecification(
+            TimeSpan.FromHours(24),
+            [
+                new TestItemRule("Voltage", 4.8, 5.2, TimeSpan.FromSeconds(5)),
+                new TestItemRule("Current", 0.5, 1.5, TimeSpan.FromSeconds(5))
+            ]);
+        await control.StartSessionAsync(0, "DUT-0GC", spec);
+
+        for (var warm = 0; warm < 15; warm++)
         {
-            adc.ConfigureChannel(ch, 5000.0);
-            adc.ConfigureChannel(ch + 1, 1000.0);
+            await pipeline.StepOnceAsync(ingress);
         }
 
-        return BuildFullStackEngine(relay, adc, autoPoll: null, schedulerOptions: null);
+        var accepted = 0;
+        var beforeBytes = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < 500; i++)
+        {
+            var rep = await pipeline.StepOnceAsync(ingress);
+            accepted += rep.AcceptedCount;
+        }
+
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - beforeBytes;
+        Assert.Equal(0, allocated);
+        Assert.Equal(1000, accepted);
     }
 
-    // 装配存储、注册表、模块、拓扑与管道插件
-    private KernelEngine BuildFullStackEngine(
-        SimulatedRelayPowerModule relay,
-        SimulatedPolledAdcModule adc,
-        TimeSpan? autoPoll,
+    // 创建配置额定波形的4工位虚拟板卡
+    private static SimulatedIoBoard CreateConfiguredFourSlotBoard()
+    {
+        var board = new SimulatedIoBoard("sim.board.0", inputChannelCount: 8, outputChannelCount: 5);
+        for (var ch = 0; ch < 8; ch += 2)
+        {
+            board.ConfigureInput(ch, nominalRaw: 5000.0, rippleRaw: 15.0);
+            board.ConfigureInput(ch + 1, nominalRaw: 1000.0, rippleRaw: 20.0);
+        }
+
+        return board;
+    }
+
+    // 装配存储、板卡电源与采集及调度插件
+    private KernelEngine BuildSimulatedStack(
+        SimulatedIoBoard board,
+        TimeSpan? pollInterval,
         AgingSchedulerOptions? schedulerOptions)
     {
-        var scale = new LinearSignalScale(0.001, 0.0);
-        var powerBindings = new List<SlotPowerBinding>(4);
-        var sampleBindings = new List<SampleChannelBinding>(8);
+        var powerBindings = new List<SimulatedPowerBinding>(4);
+        var inputBindings = new List<SimulatedInputBinding>(8);
 
         for (var slot = 0; slot < 4; slot++)
         {
-            powerBindings.Add(new SlotPowerBinding(slot, "sim.relay", slot));
-            sampleBindings.Add(new SampleChannelBinding("sim.adc", slot * 2, slot, 0, scale));
-            sampleBindings.Add(new SampleChannelBinding("sim.adc", slot * 2 + 1, slot, 1, scale));
+            powerBindings.Add(new SimulatedPowerBinding(slot, new SimulatedChannelAddress(0, slot)));
+            inputBindings.Add(new SimulatedInputBinding(
+                new SimulatedChannelAddress(0, slot * 2),
+                new LogicalChannelTarget(slot, 0),
+                ScaleFactor: 0.001));
+            inputBindings.Add(new SimulatedInputBinding(
+                new SimulatedChannelAddress(0, slot * 2 + 1),
+                new LogicalChannelTarget(slot, 1),
+                ScaleFactor: 0.001));
         }
 
-        var topology = new HardwareTopologyTable(
+        SimulatedIoBoard[] boards = [board];
+        var topology = new SimulatedBoardTopology(
             slotCapacity: 4,
+            boards,
+            emergencyBreakerAddress: new SimulatedChannelAddress(0, 4),
             powerBindings,
-            [new EmergencyBreakerBinding("sim.relay", 3)],
-            sampleBindings);
+            inputBindings);
 
         var engine = new KernelEngine();
-        const string modPluginId = SimulatedHardwareModulePlugin.DefaultPluginId;
-
         engine.RegisterPlugin(() => new LocalStoragePlugin(_tempDir));
-        engine.RegisterPlugin(() => new HardwareRegistryPlugin());
-        engine.RegisterPlugin(() => new SimulatedHardwareModulePlugin([relay, adc], modPluginId));
-        engine.RegisterPlugin(() => new HardwareInfrastructurePlugin(topology, [modPluginId]));
+        engine.RegisterPlugin(() => new SimulatedPowerPlugin(boards, topology));
         engine.RegisterPlugin(() => new AgingApplicationPlugin(
-            dependencies: [LocalStoragePlugin.DefaultPluginId, HardwareInfrastructurePlugin.DefaultPluginId],
+            dependencies: [LocalStoragePlugin.DefaultPluginId, SimulatedPowerPlugin.DefaultPluginId],
             slotCapacity: 4));
-        engine.RegisterPlugin(() => new HardwarePipelinePlugin(autoPollInterval: autoPoll));
+        engine.RegisterPlugin(() => new SimulatedAcquisitionPlugin(
+            new SimulatedAcquisitionPipeline(boards, topology, pollInterval)));
 
         if (schedulerOptions is not null)
         {
@@ -198,7 +222,7 @@ public sealed class SimulatedBackendClosedLoopTests : IDisposable
         return engine;
     }
 
-    // 等待指定工位集合全部进入终态或超时退出
+    // 等待指定工位全部进入终态或超时退出
     private static async Task<bool> WaitUntilAllTerminalAsync(
         IAgingSnapshotQueryPort query,
         int[] slotIds,

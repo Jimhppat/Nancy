@@ -2,7 +2,6 @@ using System.Collections.ObjectModel;
 using Nancy.Core.Abstractions.Events;
 using Nancy.Core.Application.Aging.Events;
 using Nancy.Core.Domain.Aging;
-using Nancy.Core.Hardware.Events;
 using Nancy.Host.Desktop.Mvvm;
 using Nancy.Plugins.Scheduler;
 
@@ -29,7 +28,7 @@ public sealed class AlarmFeedViewModel : ObservableObject, IDisposable
 
     public RelayCommand ClearAlarmsCommand { get; }
 
-    // 订阅内核状态、硬件管道故障与调度异常事件
+    // 订阅内核状态、硬件锁死与调度异常事件
     public void AttachEventBus(IKernelEventBus eventBus)
     {
         ArgumentNullException.ThrowIfNull(eventBus);
@@ -45,12 +44,6 @@ public sealed class AlarmFeedViewModel : ObservableObject, IDisposable
                 "CRIT",
                 $"CH-{evt.SlotId + 1:D2}",
                 $"触点粘连分闸失败！工位锁死并触发总急停: {evt.Fault.Message}")));
-
-        _subscriptions.Add(eventBus.Subscribe<HardwareModulePollFaultEvent>((evt, _) =>
-            DispatchAsync("ERR", evt.ModuleId, $"模块轮询异常已隔离: {evt.Exception.Message}")));
-
-        _subscriptions.Add(eventBus.Subscribe<HardwarePipelineCycleFaultEvent>((evt, _) =>
-            DispatchAsync("ERR", "Pipeline", $"采集管道周期异常: {evt.Exception.Message}")));
 
         _subscriptions.Add(eventBus.Subscribe<AgingSchedulerCycleFaultEvent>((evt, _) =>
             DispatchAsync("ERR", evt.WorkerName, $"调度周期异常: {evt.Exception.Message}")));

@@ -1,6 +1,5 @@
 using Nancy.Core.Domain.Aging;
-using Nancy.Core.Hardware.Modules;
-using Nancy.Core.Hardware.Topology;
+using Nancy.Core.Hardware;
 using Nancy.Host.Desktop.Mvvm;
 using Nancy.Host.Desktop.Runtime;
 using Nancy.Host.Desktop.ViewModels;
@@ -44,7 +43,7 @@ public sealed class MainWindowViewModelTests : IDisposable
         }
     }
 
-    // 验证多模块管道采样、粘连急停与解锁
+    // 验证多板卡管道采样、粘连急停与解锁
     [Fact]
     public async Task StartPipelineFaultDrillAndUnlock_ShouldSyncMatrixChannelsAndEmergencyBreaker()
     {
@@ -57,16 +56,15 @@ public sealed class MainWindowViewModelTests : IDisposable
 
         await vm.InitializeAsync();
         Assert.Equal(12, vm.Slots.Count);
-        Assert.Equal(5, vm.InstalledModuleCount);
+        Assert.Equal(3, vm.InstalledModuleCount);
         Assert.True(vm.Inspector.Drills.IsAvailable);
 
-        // 选中跨分区工位9 (第二组继电器与ADC管辖)
         vm.SelectSlot(9);
         vm.Inspector.InputProductId = "SN-ZONE2-010";
         vm.Inspector.InputDurationSeconds = 120;
         await vm.Inspector.StartSlotCommand.ExecuteAsync();
 
-        await runtime.Pipeline.RunCycleAsync();
+        await runtime.StepPipelineOnceAsync();
         vm.RefreshSnapshotOnce();
 
         Assert.Equal(1, vm.Summary.RunningCount);
@@ -78,7 +76,7 @@ public sealed class MainWindowViewModelTests : IDisposable
         vm.Inspector.Drills.InjectContactorWeldCommand.Execute(null);
         vm.Inspector.Drills.InjectHardShortCircuitCommand.Execute(null);
         await Assert.ThrowsAsync<IOException>(
-            () => runtime.Pipeline.RunCycleAsync().AsTask());
+            () => runtime.StepPipelineOnceAsync().AsTask());
 
         vm.RefreshSnapshotOnce();
         Assert.True(vm.Slots[9].IsFaultLocked);
@@ -93,26 +91,33 @@ public sealed class MainWindowViewModelTests : IDisposable
         Assert.False(vm.Slots[9].IsFaultLocked);
     }
 
-    // 验证换为4通道光模块画像时界面零改适配
+    // 验证换为4通道光模块项目画像时界面零改适配
     [Fact]
     public async Task CustomFourChannelProjectProfile_ShouldDynamicallyAdaptChannelsAndHideSimDrills()
     {
-        var pwr = new SimulatedRelayPowerModule("optic.pwr", 2);
-        var can = new SimulatedPushedTelemetryModule("optic.can", 4);
-        var topo = new HardwareTopologyTable(
+        var board = new SimulatedIoBoard("optic.board", inputChannelCount: 4, outputChannelCount: 2);
+        board.ConfigureInput(0, nominalRaw: 3310.0);
+        board.ConfigureInput(1, nominalRaw: 425.0);
+        board.ConfigureInput(2, nominalRaw: 4120.0);
+        board.ConfigureInput(3, nominalRaw: 512.0);
+
+        SimulatedIoBoard[] boards = [board];
+        var topo = new SimulatedBoardTopology(
             slotCapacity: 2,
-            powerBindings: [new SlotPowerBinding(0, "optic.pwr", 0)],
-            emergencyBindings: [new EmergencyBreakerBinding("optic.pwr", 1)],
-            sampleBindings:
+            boards,
+            emergencyBreakerAddress: new SimulatedChannelAddress(0, 1),
+            powerBindings: [new SimulatedPowerBinding(0, new SimulatedChannelAddress(0, 0))],
+            inputBindings:
             [
-                new SampleChannelBinding("optic.can", 0, 0, 0, new LinearSignalScale(0.001)),
-                new SampleChannelBinding("optic.can", 1, 0, 1, new LinearSignalScale(0.1)),
-                new SampleChannelBinding("optic.can", 2, 0, 2, new LinearSignalScale(0.01, -40.0)),
-                new SampleChannelBinding("optic.can", 3, 0, 3, new LinearSignalScale(0.1))
+                new SimulatedInputBinding(new SimulatedChannelAddress(0, 0), new LogicalChannelTarget(0, 0), 0.001),
+                new SimulatedInputBinding(new SimulatedChannelAddress(0, 1), new LogicalChannelTarget(0, 1), 0.1),
+                new SimulatedInputBinding(new SimulatedChannelAddress(0, 2), new LogicalChannelTarget(0, 2), 0.01, -40.0),
+                new SimulatedInputBinding(new SimulatedChannelAddress(0, 3), new LogicalChannelTarget(0, 3), 0.1)
             ]);
 
         var customProfile = new AgingProjectProfile(
             projectName: "800G 光模块老化产线",
+            slotCapacity: 2,
             testItems:
             [
                 new TestItemRule("Vcc", 3.1, 3.5, TimeSpan.FromSeconds(1)),
@@ -127,9 +132,14 @@ public sealed class MainWindowViewModelTests : IDisposable
                 ["TxPower"] = "dBm",
                 ["CaseTemp"] = "°C"
             },
-            topology: topo,
-            modulePluginIds: ["optic.hw.plugin"],
-            modulePluginFactories: [() => new SimulatedHardwareModulePlugin([pwr, can], "optic.hw.plugin")],
+            powerProviderPluginIds: ["optic.pwr"],
+            hardwarePluginBuilder: (poll, clock) =>
+            [
+                () => new SimulatedPowerPlugin(boards, topo, "optic.pwr"),
+                () => new SimulatedAcquisitionPlugin(
+                    new SimulatedAcquisitionPipeline(boards, topo, poll, clock),
+                    "optic.daq")
+            ],
             faultDrillController: null);
 
         var options = new AgingCabinetHostOptions(
@@ -145,15 +155,7 @@ public sealed class MainWindowViewModelTests : IDisposable
         Assert.Equal(4, vm.Inspector.Channels.Count);
 
         await vm.Inspector.StartSlotCommand.ExecuteAsync();
-        can.EmitBatch(
-        [
-            new RawChannelSample(0, 3310.0),
-            new RawChannelSample(1, 425.0),
-            new RawChannelSample(2, 4120.0),
-            new RawChannelSample(3, 512.0)
-        ]);
-
-        await runtime.Pipeline.RunCycleAsync();
+        await runtime.StepPipelineOnceAsync();
         vm.RefreshSnapshotOnce();
 
         Assert.Equal("3.31 V", vm.Inspector.Channels[0].ValueText);

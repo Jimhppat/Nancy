@@ -1,140 +1,103 @@
-using Nancy.Core.Hardware.Modules;
-using Nancy.Core.Hardware.Topology;
 using Nancy.Plugins.Simulation;
 
 namespace Nancy.Host.Desktop.Runtime;
 
-// 按拓扑反查物理通道注入故障的演练适配器
-internal sealed class SimulatedTopologyDrillAdapter : IFaultDrillController
+// 按板卡拓扑反查通道注入故障的演练器
+internal sealed class SimulatedTopologyDrillAdapter(
+    IReadOnlyList<SimulatedIoBoard> boards,
+    SimulatedBoardTopology topology,
+    IReadOnlyList<SimulatedInputBinding> inputBindings) : IFaultDrillController
 {
-    private readonly Dictionary<string, SimulatedPolledAdcModule> _adcById;
-    private readonly Dictionary<string, SimulatedRelayPowerModule> _relayById;
-    private readonly SimulatedRelayPowerModule _mainBreaker;
-    private readonly HardwareTopologyTable _topology;
+    private readonly SimulatedIoBoard[] _boards = [.. boards];
 
-    // 绑定拓扑表与底层多块虚拟采集及开关板
-    public SimulatedTopologyDrillAdapter(
-        HardwareTopologyTable topology,
-        IEnumerable<SimulatedPolledAdcModule> adcModules,
-        IEnumerable<SimulatedRelayPowerModule> relayModules,
-        SimulatedRelayPowerModule mainBreaker)
-    {
-        _topology = topology;
-        _mainBreaker = mainBreaker;
-        _adcById = adcModules.ToDictionary(m => m.ModuleDescriptor.ModuleId, StringComparer.OrdinalIgnoreCase);
-        _relayById = relayModules.ToDictionary(m => m.ModuleDescriptor.ModuleId, StringComparer.OrdinalIgnoreCase);
-    }
+    public bool IsEmergencyTripped =>
+        _boards[topology.EmergencyBreakerAddress.BoardIndex].IsBreakerTripped;
 
-    public bool IsEmergencyTripped => _mainBreaker.IsBreakerTripped;
+    // 复位总断路器虚拟板卡的急停脱扣状态
+    public void ResetEmergencyTrip() =>
+        _boards[topology.EmergencyBreakerAddress.BoardIndex].ResetBreaker();
 
-    // 复位虚拟总断路器模块的急停脱扣锁死状态
-    public void ResetEmergencyTrip() => _mainBreaker.ResetBreaker();
-
-    // 按拓扑定位工位全部物理通道并清除注入故障
+    // 恢复指定工位映射物理通道的额定原始信号
     public void RestoreSlotNominal(int slotId)
     {
-        foreach (var b in _topology.SampleBindings)
+        foreach (var b in inputBindings)
         {
-            if (b.SlotId == slotId && _adcById.TryGetValue(b.ModuleId, out var adc))
+            if (b.Target.SlotId == slotId)
             {
-                adc.ClearChannelFault(b.PhysicalChannel);
+                _boards[b.Address.BoardIndex].InjectInputFault(b.Address.ChannelIndex);
             }
         }
 
-        if (TryFindPowerRoute(slotId, out var relay, out var powerCh))
+        if (topology.TryResolvePowerAddress(slotId, out var pwr))
         {
-            relay.InjectSwitchOffFailures(powerCh, 0);
+            _boards[pwr.BoardIndex].InjectSwitchOffFailures(pwr.ChannelIndex, 0);
         }
     }
 
-    // 向工位电流对应ADC物理通道注入软过流原始码值
+    // 向工位电流对应板卡通道注入软过流原始值
     public void InjectSoftFault(int slotId)
     {
-        if (TryFindSampleRoute(slotId, itemIndex: 1, out var adc, out var ch))
+        if (TryFindInput(slotId, itemIndex: 1, out var addr))
         {
-            adc.InjectRawOverride(ch, 1850.0);
+            _boards[addr.BoardIndex].InjectInputFault(addr.ChannelIndex, rawOverride: 1850.0);
         }
     }
 
-    // 向工位电流对应ADC物理通道注入硬短路原始码值
+    // 向工位电流对应板卡通道注入硬短路原始值
     public void InjectHardFault(int slotId)
     {
-        if (TryFindSampleRoute(slotId, itemIndex: 1, out var adc, out var ch))
+        if (TryFindInput(slotId, itemIndex: 1, out var addr))
         {
-            adc.InjectRawOverride(ch, 3200.0);
+            _boards[addr.BoardIndex].InjectInputFault(addr.ChannelIndex, rawOverride: 3200.0);
         }
     }
 
-    // 向工位温度对应ADC物理通道注入传感器断线质量
+    // 向工位温度对应板卡通道注入传感器断线状态
     public void InjectSensorBreak(int slotId)
     {
-        if (TryFindSampleRoute(slotId, itemIndex: 2, out var adc, out var ch))
+        if (TryFindInput(slotId, itemIndex: 2, out var addr))
         {
-            adc.SetChannelQuality(ch, RawChannelQuality.SensorOpenOrFault);
+            _boards[addr.BoardIndex].InjectInputFault(
+                addr.ChannelIndex,
+                state: SimulatedSignalState.OpenSensor);
         }
     }
 
     // 将工位关联物理采集通道切换为静默或正常
     public void SetSlotSilent(int slotId, bool isSilent)
     {
-        var quality = isSilent ? RawChannelQuality.ChannelSilent : RawChannelQuality.Good;
-        foreach (var b in _topology.SampleBindings)
+        var state = isSilent ? SimulatedSignalState.Silent : SimulatedSignalState.Normal;
+        foreach (var b in inputBindings)
         {
-            if (b.SlotId == slotId && _adcById.TryGetValue(b.ModuleId, out var adc))
+            if (b.Target.SlotId == slotId)
             {
-                adc.SetChannelQuality(b.PhysicalChannel, quality);
+                _boards[b.Address.BoardIndex].InjectInputFault(b.Address.ChannelIndex, state: state);
             }
         }
     }
 
-    // 向工位绑定的物理继电器通道注入粘连
+    // 向工位绑定的物理继电器通道预埋触点粘连
     public void InjectContactorWeld(int slotId)
     {
-        if (TryFindPowerRoute(slotId, out var relay, out var ch))
+        if (topology.TryResolvePowerAddress(slotId, out var pwr))
         {
-            relay.InjectSwitchOffFailures(ch, 3);
+            _boards[pwr.BoardIndex].InjectSwitchOffFailures(pwr.ChannelIndex, 3);
         }
     }
 
-    // 查找工位指定测试项绑定的物理采集通道
-    private bool TryFindSampleRoute(
-        int slotId,
-        int itemIndex,
-        out SimulatedPolledAdcModule adc,
-        out int physicalChannel)
+    // 查找工位指定测试项对应的虚拟板卡物理地址
+    private bool TryFindInput(int slotId, int itemIndex, out SimulatedChannelAddress address)
     {
-        foreach (var b in _topology.SampleBindings)
+        foreach (var b in inputBindings)
         {
-            if (b.SlotId == slotId && b.ItemIndex == itemIndex &&
-                _adcById.TryGetValue(b.ModuleId, out adc!))
+            if (b.Target.SlotId == slotId && b.Target.ItemIndex == itemIndex)
             {
-                physicalChannel = b.PhysicalChannel;
+                address = b.Address;
                 return true;
             }
         }
 
-        adc = null!;
-        physicalChannel = -1;
-        return false;
-    }
-
-    // 查找工位绑定的物理继电器模块与通道
-    private bool TryFindPowerRoute(
-        int slotId,
-        out SimulatedRelayPowerModule relay,
-        out int physicalChannel)
-    {
-        foreach (var p in _topology.PowerBindings)
-        {
-            if (p.SlotId == slotId && _relayById.TryGetValue(p.ModuleId, out relay!))
-            {
-                physicalChannel = p.PhysicalChannel;
-                return true;
-            }
-        }
-
-        relay = null!;
-        physicalChannel = -1;
+        address = default;
         return false;
     }
 }

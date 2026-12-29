@@ -19,7 +19,6 @@
     <ProjectReference Include="..\..\src\Core\Nancy.Core.Domain\Nancy.Core.Domain.csproj" />
     <ProjectReference Include="..\..\src\Core\Nancy.Core.Hardware\Nancy.Core.Hardware.csproj" />
     <ProjectReference Include="..\..\src\Core\Nancy.Core.Kernel\Nancy.Core.Kernel.csproj" />
-    <ProjectReference Include="..\..\src\Plugins\Nancy.Plugins.Simulation\Nancy.Plugins.Simulation.csproj" />
   </ItemGroup>
 
   <ItemGroup>

@@ -5,7 +5,6 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\Nancy.Core.Abstractions\Nancy.Core.Abstractions.csproj" />
     <ProjectReference Include="..\Nancy.Core.Application\Nancy.Core.Application.csproj" />
   </ItemGroup>
 

@@ -1,75 +1,51 @@
 using Nancy.Core.Domain.Aging;
-using Nancy.Core.Hardware.Modules;
-using Nancy.Core.Hardware.Topology;
+using Nancy.Core.Hardware;
 using Nancy.Plugins.Simulation;
 
 namespace Nancy.Host.Desktop.Runtime;
 
-// 构建多模块分区默认虚拟柜项目画像工厂
+// 构建多板卡分区默认虚拟老化柜项目画像工厂
 public static class DefaultSimulatedProfileFactory
 {
-    private const int SlotsPerZone = 8;
+    private const int SlotsPerBoard = 8;
     private const int ItemsPerSlot = 3;
 
-    // 按容量创建多继电器板与多ADC卡拓扑画像
+    // 按容量创建多块虚拟采集开关板与拓扑画像
     public static AgingProjectProfile Create(int slotCapacity = 16)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(slotCapacity);
 
-        var zoneCount = (slotCapacity + SlotsPerZone - 1) / SlotsPerZone;
-        var relayModules = new List<SimulatedRelayPowerModule>(zoneCount);
-        var adcModules = new List<SimulatedPolledAdcModule>(zoneCount);
-        var allModules = new List<IHardwareModule>(zoneCount * 2 + 1);
+        var zoneCount = (slotCapacity + SlotsPerBoard - 1) / SlotsPerBoard;
+        var boards = new List<SimulatedIoBoard>(zoneCount + 1);
+        var powerBindings = new List<SimulatedPowerBinding>(slotCapacity);
+        var inputBindings = new List<SimulatedInputBinding>(slotCapacity * ItemsPerSlot);
 
-        var mainBreaker = new SimulatedRelayPowerModule(
-            "sim.breaker.main",
-            outputChannelCount: 1,
-            supportsEmergencyBreaker: true,
-            modelName: "Virtual Main Contactor Breaker");
-        allModules.Add(mainBreaker);
-
-        var powerBindings = new List<SlotPowerBinding>(slotCapacity);
-        var sampleBindings = new List<SampleChannelBinding>(slotCapacity * ItemsPerSlot);
-
-        var mvToVoltScale = new LinearSignalScale(0.001, 0.0);
-        var maToAmpScale = new LinearSignalScale(0.001, 0.0);
-        var deciToTempScale = new LinearSignalScale(0.1, 0.0);
-
-        for (var zone = 0; zone < zoneCount; zone++)
+        for (var boardIdx = 0; boardIdx < zoneCount; boardIdx++)
         {
-            var relayId = $"sim.relay.zone{zone + 1}";
-            var adcId = $"sim.adc.zone{zone + 1}";
-            var relay = new SimulatedRelayPowerModule(relayId, SlotsPerZone, supportsEmergencyBreaker: false);
-            var adc = new SimulatedPolledAdcModule(adcId, SlotsPerZone * ItemsPerSlot);
-
-            relayModules.Add(relay);
-            adcModules.Add(adc);
-            allModules.Add(relay);
-            allModules.Add(adc);
-
-            BindZoneChannels(
-                zone,
-                slotCapacity,
-                relayId,
-                adc,
-                mvToVoltScale,
-                maToAmpScale,
-                deciToTempScale,
-                powerBindings,
-                sampleBindings);
+            var board = new SimulatedIoBoard(
+                $"sim.board.zone{boardIdx + 1}",
+                inputChannelCount: SlotsPerBoard * ItemsPerSlot,
+                outputChannelCount: SlotsPerBoard);
+            boards.Add(board);
+            ConfigureBoardZone(boardIdx, slotCapacity, board, powerBindings, inputBindings);
         }
 
-        var topology = new HardwareTopologyTable(
-            slotCapacity,
-            powerBindings,
-            [new EmergencyBreakerBinding("sim.breaker.main", 0)],
-            sampleBindings);
+        var breakerBoardIdx = boards.Count;
+        boards.Add(new SimulatedIoBoard("sim.breaker.main", inputChannelCount: 0, outputChannelCount: 1));
+        var breakerAddr = new SimulatedChannelAddress(breakerBoardIdx, 0);
 
-        var drillAdapter = new SimulatedTopologyDrillAdapter(topology, adcModules, relayModules, mainBreaker);
-        const string pluginId = SimulatedHardwareModulePlugin.DefaultPluginId;
+        var topology = new SimulatedBoardTopology(
+            slotCapacity,
+            boards,
+            breakerAddr,
+            powerBindings,
+            inputBindings);
+
+        var drillAdapter = new SimulatedTopologyDrillAdapter(boards, topology, inputBindings);
 
         return new AgingProjectProfile(
-            projectName: "NANCY 工业老化框架 (默认多模块虚拟柜画像)",
+            projectName: "NANCY 工业老化框架 (默认多板卡虚拟画像)",
+            slotCapacity: slotCapacity,
             testItems: CreateDefaultRules(),
             itemUnits: new Dictionary<string, string>
             {
@@ -77,46 +53,55 @@ public static class DefaultSimulatedProfileFactory
                 ["Current"] = "A",
                 ["Temperature"] = "°C"
             },
-            topology: topology,
-            modulePluginIds: [pluginId],
-            modulePluginFactories: [() => new SimulatedHardwareModulePlugin(allModules, pluginId)],
+            powerProviderPluginIds: [SimulatedPowerPlugin.DefaultPluginId],
+            hardwarePluginBuilder: (pollInterval, clock) =>
+            [
+                () => new SimulatedPowerPlugin(boards, topology),
+                () => new SimulatedAcquisitionPlugin(
+                    new SimulatedAcquisitionPipeline(boards, topology, pollInterval, clock))
+            ],
             maxSilenceDuration: TimeSpan.FromSeconds(2.5),
             faultDrillController: drillAdapter);
     }
 
-    // 为分区内工位建立物理开关与ADC标定绑定
-    private static void BindZoneChannels(
-        int zone,
+    // 为单块虚拟板卡配置工位开关与信号绑定
+    private static void ConfigureBoardZone(
+        int boardIndex,
         int slotCapacity,
-        string relayId,
-        SimulatedPolledAdcModule adc,
-        LinearSignalScale voltScale,
-        LinearSignalScale ampScale,
-        LinearSignalScale tempScale,
-        List<SlotPowerBinding> powerBindings,
-        List<SampleChannelBinding> sampleBindings)
+        SimulatedIoBoard board,
+        List<SimulatedPowerBinding> powerBindings,
+        List<SimulatedInputBinding> inputBindings)
     {
-        var adcId = adc.ModuleDescriptor.ModuleId;
-        var baseSlot = zone * SlotsPerZone;
-        var countInZone = Math.Min(SlotsPerZone, slotCapacity - baseSlot);
+        var baseSlot = boardIndex * SlotsPerBoard;
+        var count = Math.Min(SlotsPerBoard, slotCapacity - baseSlot);
 
-        for (var local = 0; local < countInZone; local++)
+        for (var local = 0; local < count; local++)
         {
             var slotId = baseSlot + local;
-            powerBindings.Add(new SlotPowerBinding(slotId, relayId, local));
+            powerBindings.Add(new SimulatedPowerBinding(
+                slotId,
+                new SimulatedChannelAddress(boardIndex, local)));
 
             var chV = local * ItemsPerSlot;
             var chI = chV + 1;
             var chT = chV + 2;
 
-            // 模拟采集卡输出毫伏、毫安与十分度原始值
-            adc.ConfigureChannel(chV, nominalRawValue: 5000.0, rippleRawAmplitude: 40.0);
-            adc.ConfigureChannel(chI, nominalRawValue: 1150.0, rippleRawAmplitude: 50.0);
-            adc.ConfigureChannel(chT, nominalRawValue: 450.0, rippleRawAmplitude: 12.0);
+            board.ConfigureInput(chV, nominalRaw: 5000.0, rippleRaw: 40.0);
+            board.ConfigureInput(chI, nominalRaw: 1150.0, rippleRaw: 50.0);
+            board.ConfigureInput(chT, nominalRaw: 450.0, rippleRaw: 12.0);
 
-            sampleBindings.Add(new SampleChannelBinding(adcId, chV, slotId, 0, voltScale));
-            sampleBindings.Add(new SampleChannelBinding(adcId, chI, slotId, 1, ampScale));
-            sampleBindings.Add(new SampleChannelBinding(adcId, chT, slotId, 2, tempScale));
+            inputBindings.Add(new SimulatedInputBinding(
+                new SimulatedChannelAddress(boardIndex, chV),
+                new LogicalChannelTarget(slotId, 0),
+                ScaleFactor: 0.001));
+            inputBindings.Add(new SimulatedInputBinding(
+                new SimulatedChannelAddress(boardIndex, chI),
+                new LogicalChannelTarget(slotId, 1),
+                ScaleFactor: 0.001));
+            inputBindings.Add(new SimulatedInputBinding(
+                new SimulatedChannelAddress(boardIndex, chT),
+                new LogicalChannelTarget(slotId, 2),
+                ScaleFactor: 0.1));
         }
     }
 

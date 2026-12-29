@@ -114,7 +114,7 @@ public sealed class MainWindowViewModel : ObservableObject, IAsyncDisposable
 
         AlarmFeed.AttachEventBus(_runtime.EventBus);
         var checkpoints = await _runtime.CheckpointReader.LoadCheckpointsAsync(cancellationToken);
-        var moduleCount = _runtime.ModuleRegistry.Modules.Count;
+        var moduleCount = _runtime.Modules.Count;
 
         await _dispatcher.InvokeAsync(() =>
         {

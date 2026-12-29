@@ -6,6 +6,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\Core\Nancy.Core.Abstractions\Nancy.Core.Abstractions.csproj" />
+    <ProjectReference Include="..\..\Core\Nancy.Core.Application\Nancy.Core.Application.csproj" />
     <ProjectReference Include="..\..\Core\Nancy.Core.Hardware\Nancy.Core.Hardware.csproj" />
   </ItemGroup>
 

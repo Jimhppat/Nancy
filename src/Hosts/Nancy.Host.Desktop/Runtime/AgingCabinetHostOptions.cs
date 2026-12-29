@@ -16,7 +16,7 @@ public sealed class AgingCabinetHostOptions
         bool enableAutoBackgroundLoops = true)
     {
         Profile = projectProfile ?? DefaultSimulatedProfileFactory.Create(slotCapacity);
-        SlotCapacity = Profile.Topology.SlotCapacity;
+        SlotCapacity = Profile.SlotCapacity;
 
         StorageDirectory = string.IsNullOrWhiteSpace(storageDirectory)
             ? Path.Combine(
