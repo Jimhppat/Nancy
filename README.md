@@ -23,6 +23,7 @@
 Nancy/
 ├── Directory.Build.props                # 统一编译配置 (net10.0 / C# 14 / Nullable)
 ├── Nancy.Kernel.slnx                    # 纯后端核心解决方案
+├── docs/                                # 架构手册、开发路线图与架构决策记录 (ADR)
 ├── src/
 │   └── Core/
 │       ├── Nancy.Core.Domain/           # 核心领域模型与业务规则（零依赖）
@@ -32,6 +33,12 @@ Nancy/
 └── tests/
     └── Nancy.Core.Kernel.Tests/         # 核心单元与集成测试
 ```
+
+## 文档索引
+
+- [核心架构与契约设计说明](docs/architecture.md)
+- [开发路线图与维护清单](docs/roadmap.md)
+- [架构决策记录 (ADR)](docs/adr/0001-decoupled-four-layer-core.md)
 
 ## 构建与验证
 
