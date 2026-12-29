@@ -8,32 +8,32 @@
 - [x] `Plugins/PluginDescriptor.cs`：插件只读元数据与前置依赖校验
 - [x] `Services/IServiceRegistry.cs`：单例服务契约注册与解析接口
 - [x] `Events/IKernelEvent.cs`、`IKernelEventBus.cs`、`PluginStateChanged.cs` & `PluginFaulted.cs`：内核异步事件总线与插件状态/故障上报事件契约
-- [x] `Plugins/IPluginContext.cs` & `IPlugin.cs`：插件上下文与生命周期主契约
+- [x] `Plugins/IPluginContext.cs` & `IPlugin.cs`：带运行期主动报障 `ReportFaultAsync` 的插件上下文与生命周期主契约
 
 ## 阶段 2：`Nancy.Core.Kernel` 微内核引擎与单元测试（已完成）
 
 - [x] `Services/ServiceRegistry.cs` & `PluginScopedServiceRegistry.cs`：记录服务归属、强制校验插件依赖声明边界并在故障/销毁时自动清理服务
 - [x] `Events/InMemoryKernelEventBus.cs`、`EventBucket.cs` & `EventSubscription.cs`：精确类型无锁快照派发、0GC 同步快路径、异常隔离聚合与幂等退订句柄
-- [x] `Plugins/PluginContext.cs` & `PluginDependencyResolver.cs`：插件受限上下文与依赖拓扑排序、缺失/循环依赖检测
-- [x] `Plugins/PluginRegistration.cs`、`PluginStateCoordinator.cs`、`PluginLifecycleRunner.cs` & `KernelEngine.cs`：工厂注册、两阶段启动、逆序停机、异常回滚、状态/故障事件广播与 `RebuildPluginAsync` 故障重建
-- [x] `Nancy.Core.Kernel.Tests`：116 项单元与集成测试全部通过
+- [x] `Plugins/PluginContext.cs` & `PluginDependencyResolver.cs`：运行期主动报障上下文与依赖拓扑排序、缺失/循环依赖检测
+- [x] `Plugins/PluginRegistration.cs`、`PluginStateCoordinator.cs`、`PluginLifecycleRunner.cs` & `KernelEngine.cs`：工厂注册、两阶段启动、单插件硬超时逆序停机保护、异常回滚、状态/故障事件广播与 `RebuildPluginAsync` 故障重建
+- [x] `Nancy.Core.Kernel.Tests`：118 项单元与集成测试全部通过
 
 ## 阶段 3：`Nancy.Core.Domain` 老化测试核心领域层（已完成）
 
-- [x] `Aging/AgingState.cs` & `AgingStateExtensions.cs`：产品老化状态枚举与终态流转守卫
-- [x] `Aging/TestItemRule.cs`、`TestSample.cs`、`AgingItemStatus.cs` & `AgingFailureInfo.cs`：测试项合格区间、防抖阈值、值类型采样/状态快照与不良证据
-- [x] `Aging/AgingSpecification.cs`：目标总时长、必测项唯一校验与整数索引映射
-- [x] `Aging/ItemEvaluationTracker.cs` & `AgingSession.cs`：数组索引零分配采样、时间水位线校验、连续不良时间防抖、恢复清零、漏采拦截与到期合格结算聚合根
-- [x] `Nancy.Core.Domain.Tests`：9 项领域规则单元测试全部通过
+- [x] `Aging/AgingState.cs`、`AgingStateExtensions.cs`、`AgingFaultKind.cs` & `SampleRejectReason.cs`：区分产品不良与传感器/通信设备故障的 6 态流转守卫及无异常拒绝码
+- [x] `Aging/TestItemRule.cs`、`TestSample.cs`、`AgingItemStatus.cs` & `AgingFailureInfo.cs`：软防抖限 + 硬极限 0ms 瞬断双层阈值、非有限读数传感器故障分级与单调时钟快照
+- [x] `Aging/AgingSpecification.cs`：目标总时长、采样失联看门狗阈值、必测项唯一校验与整数索引映射
+- [x] `Aging/ItemEvaluationTracker.cs` & `AgingSession.cs`：单调相对耗时计时、断点续跑历史时长累加、无异常热路径采样与看门狗主动巡检聚合根
+- [x] `Nancy.Core.Domain.Tests`：7 项覆盖双层阈值、看门狗与断点续跑的领域测试全部通过
 
-## 阶段 4：`Nancy.Core.Application` 六边形业务端口与用例编排（已完成）
+## 阶段 4：`Nancy.Core.Application` 六边形业务端口与工控安全编排（已完成）
 
-- [x] `Aging/Models/` & `Aging/Events/`：`AgingSamplePoint`、`AgingSlotSnapshot`、`AgingSessionResult` 与 `AgingSessionStateChangedEvent` 值类型契约
-- [x] `Aging/Ports/`：`IAgingControlPort`、`IAgingSampleIngressPort`、`IAgingSnapshotQueryPort` 输入端口与 `IAgingSlotPowerPort`、`IAgingResultSinkPort` 输出端口
-- [x] `Aging/Services/`：`AgingSlotContext`、`AgingSlotRegistry`、`AgingTransitionExecutor` 与 `AgingOrchestrator` 零分配热路径调度、时钟偏斜防护、安全断电与异步资源排空
-- [x] `Aging/Plugins/AgingApplicationPlugin.cs`：微内核端口装配、运行态上电门控与停机自动断电保护插件
-- [x] `Nancy.Core.Application.Tests`：9 项端口编排、时钟偏斜、微内核端到端装配与 0GC 内存分配验证测试全部通过
+- [x] `Aging/Models/` & `Aging/Events/`：单调时钟采样点、无异常状态码、批量/巡检摘要、故障锁死快照、掉电检查点与硬件锁死告警事件
+- [x] `Aging/Ports/`：三大输入端口（控制/续跑/巡检/解锁、无异常采样输入、定长快照/检查点查询）与三大输出端口（电源与总急停、结果归档、检查点持久化）
+- [x] `Aging/Services/`：开机定长工位数组预分配、0GC 采样与看门狗巡检引擎、主控与旁路事件单向隔离、断电重试与触点粘连锁死急停、复用缓冲检查点刷盘
+- [x] `Aging/Plugins/AgingApplicationPlugin.cs`：微内核定长通道端口装配、运行态上电门控与停机自动断电保护插件
+- [x] `Nancy.Core.Application.Tests`：9 项覆盖系统校时跳变免疫、脏数据隔离、触点粘连总急停、47h 掉电续跑与 0GC 线程分配验证测试全部通过
 
 ## 阶段 5：外围硬件与宿主适配器插件接入（下一阶段）
 
-- [ ] 实现老化电源控制、数据采集与结果存储外围适配器插件，对接核心层六边形端口形成运行闭环
+- [ ] 实现老化电源/急停控制、数据采集与本地掉电检查点/结果存储外围适配器插件，对接核心层六边形端口形成运行闭环
