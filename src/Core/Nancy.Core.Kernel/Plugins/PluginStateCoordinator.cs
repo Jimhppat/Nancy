@@ -9,16 +9,19 @@ internal sealed class PluginStateCoordinator
 {
     private readonly ServiceRegistry _services;
     private readonly IKernelEventBus _eventBus;
+    private readonly TimeProvider _timeProvider;
     private readonly TimeSpan _notificationTimeout;
 
-    // 绑定内核服务注册表、事件总线与通知时限
+    // 绑定服务注册表、事件总线、时间源与通知时限
     public PluginStateCoordinator(
         ServiceRegistry services,
         IKernelEventBus eventBus,
+        TimeProvider timeProvider,
         TimeSpan notificationTimeout)
     {
         _services = services;
         _eventBus = eventBus;
+        _timeProvider = timeProvider;
         _notificationTimeout = notificationTimeout;
     }
 
@@ -52,7 +55,7 @@ internal sealed class PluginStateCoordinator
             pluginId,
             previousState,
             nextState,
-            DateTimeOffset.UtcNow);
+            _timeProvider.GetUtcNow());
         await NotifyIsolatedAsync(changedEvent, notificationErrors).ConfigureAwait(false);
     }
 
@@ -72,11 +75,11 @@ internal sealed class PluginStateCoordinator
                 pluginId,
                 previousState,
                 PluginState.Faulted,
-                DateTimeOffset.UtcNow);
+                _timeProvider.GetUtcNow());
             await NotifyIsolatedAsync(changedEvent, notificationErrors).ConfigureAwait(false);
         }
 
-        var faultedEvent = new PluginFaulted(pluginId, exception, DateTimeOffset.UtcNow);
+        var faultedEvent = new PluginFaulted(pluginId, exception, _timeProvider.GetUtcNow());
         await NotifyIsolatedAsync(faultedEvent, notificationErrors).ConfigureAwait(false);
 
         // 运行期报障的通知异常交还上报方
@@ -92,7 +95,7 @@ internal sealed class PluginStateCoordinator
         List<Exception> notificationErrors)
         where TEvent : IKernelEvent
     {
-        using var timeoutCts = new CancellationTokenSource(_notificationTimeout);
+        using var timeoutCts = new CancellationTokenSource(_notificationTimeout, _timeProvider);
 
         try
         {

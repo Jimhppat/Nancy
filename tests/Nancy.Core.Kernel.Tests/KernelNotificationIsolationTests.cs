@@ -26,14 +26,15 @@ public sealed class KernelNotificationIsolationTests
         Assert.Equal(PluginState.Stopped, engine.GetPluginState("plugin.power"));
     }
 
-    // 验证订阅方挂起时停机仍受硬超时约束
+    // 验证订阅方挂起时停机受通知时限约束
     [Fact]
-    public async Task StopAsync_WhenSubscriberHangsOnStopping_ShouldBeBoundedByTimeout()
+    public async Task StopAsync_WhenSubscriberHangsOnStopping_ShouldBeBoundedByNotificationTimeout()
     {
         var timeline = new List<string>();
         var neverCompletes = new TaskCompletionSource();
 
-        await using var engine = new KernelEngine(pluginShutdownTimeout: TimeSpan.FromMilliseconds(60));
+        await using var engine = new KernelEngine(
+            options: new KernelOptions { NotificationTimeout = TimeSpan.FromMilliseconds(60) });
         engine.RegisterPlugin(() => new RecordingPlugin("plugin.power", timeline));
         using var sub = engine.EventBus.Subscribe<PluginStateChanged>((evt, _) =>
             evt.CurrentState == PluginState.Stopping

@@ -221,7 +221,8 @@ public sealed class KernelIsolationAndRecoveryTests
         var timeline = new List<string>();
         var neverCompletes = new TaskCompletionSource();
 
-        await using var engine = new KernelEngine(pluginShutdownTimeout: TimeSpan.FromMilliseconds(60));
+        await using var engine = new KernelEngine(
+            options: new KernelOptions { PluginShutdownTimeout = TimeSpan.FromMilliseconds(60) });
         engine.RegisterPlugin(() => new RecordingPlugin("plugin.power", timeline));
         engine.RegisterPlugin(() => new RecordingPlugin(
             "plugin.hung.mes",

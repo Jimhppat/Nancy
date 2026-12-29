@@ -3,29 +3,37 @@ using Nancy.Core.Abstractions.Plugins;
 
 namespace Nancy.Core.Kernel.Plugins;
 
-// 有序插件集合的初始化、启停与超时保护执行器
-internal static class PluginLifecycleRunner
+// 有序插件集合的初始化、启停与限时保护执行器
+internal sealed class PluginLifecycleRunner
 {
-    // 两阶段启动全部插件并返回期间的通知异常
-    public static async Task<List<Exception>> InitializeAndStartAsync(
-        IReadOnlyList<PluginRegistration> ordered,
+    private readonly PluginStateCoordinator _coordinator;
+    private readonly TimeProvider _timeProvider;
+    private readonly TimeSpan _startupTimeout;
+    private readonly TimeSpan _shutdownTimeout;
+
+    // 绑定状态协调器、时间源与启停阶段时限
+    public PluginLifecycleRunner(
         PluginStateCoordinator coordinator,
-        TimeSpan shutdownTimeout,
+        TimeProvider timeProvider,
+        KernelOptions options)
+    {
+        _coordinator = coordinator;
+        _timeProvider = timeProvider;
+        _startupTimeout = options.PluginStartupTimeout;
+        _shutdownTimeout = options.PluginShutdownTimeout;
+    }
+
+    // 两阶段启动全部插件并返回期间的通知异常
+    public async Task<List<Exception>> InitializeAndStartAsync(
+        IReadOnlyList<PluginRegistration> ordered,
         CancellationToken cancellationToken)
     {
         var notificationErrors = new List<Exception>();
 
         try
         {
-            await InitializeAllAsync(ordered, coordinator, notificationErrors, cancellationToken)
-                .ConfigureAwait(false);
-            await StartAllWithRollbackAsync(
-                    ordered,
-                    coordinator,
-                    shutdownTimeout,
-                    notificationErrors,
-                    cancellationToken)
-                .ConfigureAwait(false);
+            await InitializeAllAsync(ordered, notificationErrors, cancellationToken).ConfigureAwait(false);
+            await StartAllWithRollbackAsync(ordered, notificationErrors, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (notificationErrors.Count > 0)
         {
@@ -38,11 +46,9 @@ internal static class PluginLifecycleRunner
         return notificationErrors;
     }
 
-    // 按逆序带超时停止插件以防阻塞底层安全断电
-    public static async Task<List<Exception>> StopRunningReverseAsync(
+    // 按逆序限时停止插件以防阻塞底层安全断电
+    public async Task<List<Exception>> StopRunningReverseAsync(
         IReadOnlyList<PluginRegistration> ordered,
-        PluginStateCoordinator coordinator,
-        TimeSpan shutdownTimeout,
         CancellationToken cancellationToken)
     {
         var errors = new List<Exception>();
@@ -57,26 +63,28 @@ internal static class PluginLifecycleRunner
 
             try
             {
-                await coordinator.TransitionAsync(registration, PluginState.Stopping, errors).ConfigureAwait(false);
-                await RunBoundedStopAsync(registration.Plugin, shutdownTimeout, cancellationToken)
+                await _coordinator.TransitionAsync(registration, PluginState.Stopping, errors).ConfigureAwait(false);
+                await RunBoundedAsync(
+                        registration,
+                        nameof(IPlugin.StopAsync),
+                        static (plugin, token) => plugin.StopAsync(token),
+                        _shutdownTimeout,
+                        cancellationToken)
                     .ConfigureAwait(false);
-                await coordinator.TransitionAsync(registration, PluginState.Stopped, errors).ConfigureAwait(false);
+                await _coordinator.TransitionAsync(registration, PluginState.Stopped, errors).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
                 errors.Add(ex);
-                await coordinator.HandleFaultAsync(registration, ex, errors).ConfigureAwait(false);
+                await _coordinator.HandleFaultAsync(registration, ex, errors).ConfigureAwait(false);
             }
         }
 
         return errors;
     }
 
-    // 按逆序带硬超时释放全部尚未销毁的插件实例
-    public static async Task<List<Exception>> DisposeAllReverseAsync(
-        IReadOnlyList<PluginRegistration> ordered,
-        PluginStateCoordinator coordinator,
-        TimeSpan shutdownTimeout)
+    // 按逆序限时释放全部尚未销毁的插件实例
+    public async Task<List<Exception>> DisposeAllReverseAsync(IReadOnlyList<PluginRegistration> ordered)
     {
         var errors = new List<Exception>();
 
@@ -88,32 +96,34 @@ internal static class PluginLifecycleRunner
                 continue;
             }
 
-            await DisposeSingleAsync(registration, coordinator, shutdownTimeout, errors).ConfigureAwait(false);
+            await DisposeSingleAsync(registration, errors).ConfigureAwait(false);
         }
 
         return errors;
     }
 
-    // 带超时保护销毁单个插件并上报衍生故障
-    public static async Task DisposeSingleAsync(
-        PluginRegistration registration,
-        PluginStateCoordinator coordinator,
-        TimeSpan shutdownTimeout,
-        List<Exception> errors)
+    // 限时销毁单个插件并上报衍生故障
+    public async Task DisposeSingleAsync(PluginRegistration registration, List<Exception> errors)
     {
         try
         {
-            await registration.Plugin.DisposeAsync().AsTask().WaitAsync(shutdownTimeout).ConfigureAwait(false);
+            await RunBoundedAsync(
+                    registration,
+                    nameof(IAsyncDisposable.DisposeAsync),
+                    static (plugin, _) => plugin.DisposeAsync().AsTask(),
+                    _shutdownTimeout,
+                    CancellationToken.None)
+                .ConfigureAwait(false);
         }
         catch (Exception ex)
         {
             errors.Add(ex);
-            await coordinator.HandleFaultAsync(registration, ex, errors).ConfigureAwait(false);
+            await _coordinator.HandleFaultAsync(registration, ex, errors).ConfigureAwait(false);
         }
 
         try
         {
-            await coordinator.TransitionAsync(registration, PluginState.Disposed, errors).ConfigureAwait(false);
+            await _coordinator.TransitionAsync(registration, PluginState.Disposed, errors).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -137,10 +147,9 @@ internal static class PluginLifecycleRunner
         throw new AggregateException(errors);
     }
 
-    // 按拓扑正序初始化全部待初始化插件
-    private static async Task InitializeAllAsync(
+    // 按拓扑正序限时初始化全部待初始化插件
+    private async Task InitializeAllAsync(
         IReadOnlyList<PluginRegistration> ordered,
-        PluginStateCoordinator coordinator,
         List<Exception> notificationErrors,
         CancellationToken cancellationToken)
     {
@@ -152,32 +161,36 @@ internal static class PluginLifecycleRunner
             }
 
             cancellationToken.ThrowIfCancellationRequested();
-            await coordinator
+            await _coordinator
                 .TransitionAsync(registration, PluginState.Initializing, notificationErrors)
                 .ConfigureAwait(false);
-            var context = coordinator.CreateContextFor(registration);
+            var context = _coordinator.CreateContextFor(registration);
 
             try
             {
-                await registration.Plugin.InitializeAsync(context, cancellationToken).ConfigureAwait(false);
-                await coordinator
+                await RunBoundedAsync(
+                        registration,
+                        nameof(IPlugin.InitializeAsync),
+                        (plugin, token) => plugin.InitializeAsync(context, token),
+                        _startupTimeout,
+                        cancellationToken)
+                    .ConfigureAwait(false);
+                await _coordinator
                     .TransitionAsync(registration, PluginState.Initialized, notificationErrors)
                     .ConfigureAwait(false);
             }
             catch (Exception ex)
             {
                 List<Exception> errors = [ex];
-                await coordinator.HandleFaultAsync(registration, ex, errors).ConfigureAwait(false);
+                await _coordinator.HandleFaultAsync(registration, ex, errors).ConfigureAwait(false);
                 ThrowIfErrors(errors);
             }
         }
     }
 
-    // 按序启动插件，中途失败自动带超时逆序回滚
-    private static async Task StartAllWithRollbackAsync(
+    // 按序启动插件，中途失败自动限时逆序回滚
+    private async Task StartAllWithRollbackAsync(
         IReadOnlyList<PluginRegistration> ordered,
-        PluginStateCoordinator coordinator,
-        TimeSpan shutdownTimeout,
         List<Exception> notificationErrors,
         CancellationToken cancellationToken)
     {
@@ -185,11 +198,7 @@ internal static class PluginLifecycleRunner
 
         foreach (var registration in ordered)
         {
-            var startErrors = await TryStartSingleAsync(
-                    registration,
-                    coordinator,
-                    notificationErrors,
-                    cancellationToken)
+            var startErrors = await TryStartSingleAsync(registration, notificationErrors, cancellationToken)
                 .ConfigureAwait(false);
             if (startErrors is null)
             {
@@ -197,12 +206,8 @@ internal static class PluginLifecycleRunner
                 continue;
             }
 
-            // 逆序回滚已启动插件且单插件受停机超时约束
-            var rollbackErrors = await StopRunningReverseAsync(
-                    started,
-                    coordinator,
-                    shutdownTimeout,
-                    CancellationToken.None)
+            // 逆序回滚已启动插件且单插件受停机时限约束
+            var rollbackErrors = await StopRunningReverseAsync(started, CancellationToken.None)
                 .ConfigureAwait(false);
             if (rollbackErrors.Count == 0)
             {
@@ -214,21 +219,9 @@ internal static class PluginLifecycleRunner
         }
     }
 
-    // 使用联动超时令牌与硬超时等待单插件停机
-    private static async Task RunBoundedStopAsync(
-        IPlugin plugin,
-        TimeSpan shutdownTimeout,
-        CancellationToken externalToken)
-    {
-        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(externalToken);
-        timeoutCts.CancelAfter(shutdownTimeout);
-        await plugin.StopAsync(timeoutCts.Token).WaitAsync(shutdownTimeout, externalToken).ConfigureAwait(false);
-    }
-
-    // 启动单个插件并在异常时触发故障状态上报
-    private static async Task<List<Exception>?> TryStartSingleAsync(
+    // 限时启动单个插件并在异常时触发故障上报
+    private async Task<List<Exception>?> TryStartSingleAsync(
         PluginRegistration registration,
-        PluginStateCoordinator coordinator,
         List<Exception> notificationErrors,
         CancellationToken cancellationToken)
     {
@@ -240,11 +233,17 @@ internal static class PluginLifecycleRunner
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
-            await coordinator
+            await _coordinator
                 .TransitionAsync(registration, PluginState.Starting, notificationErrors)
                 .ConfigureAwait(false);
-            await registration.Plugin.StartAsync(cancellationToken).ConfigureAwait(false);
-            await coordinator
+            await RunBoundedAsync(
+                    registration,
+                    nameof(IPlugin.StartAsync),
+                    static (plugin, token) => plugin.StartAsync(token),
+                    _startupTimeout,
+                    cancellationToken)
+                .ConfigureAwait(false);
+            await _coordinator
                 .TransitionAsync(registration, PluginState.Running, notificationErrors)
                 .ConfigureAwait(false);
             return null;
@@ -254,10 +253,35 @@ internal static class PluginLifecycleRunner
             List<Exception> errors = [ex];
             if (registration.State == PluginState.Starting)
             {
-                await coordinator.HandleFaultAsync(registration, ex, errors).ConfigureAwait(false);
+                await _coordinator.HandleFaultAsync(registration, ex, errors).ConfigureAwait(false);
             }
 
             return errors;
+        }
+    }
+
+    // 以联动限时令牌执行插件阶段并归一超时异常
+    private async Task RunBoundedAsync(
+        PluginRegistration registration,
+        string phaseName,
+        Func<IPlugin, CancellationToken, Task> phase,
+        TimeSpan timeout,
+        CancellationToken externalToken)
+    {
+        using var timeoutCts = new CancellationTokenSource(timeout, _timeProvider);
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(externalToken, timeoutCts.Token);
+
+        try
+        {
+            await phase(registration.Plugin, linkedCts.Token)
+                .WaitAsync(linkedCts.Token)
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+            when (timeoutCts.IsCancellationRequested && !externalToken.IsCancellationRequested)
+        {
+            throw new TimeoutException(
+                $"Plugin '{registration.Descriptor.Id}' did not complete {phaseName} within {timeout}.");
         }
     }
 }
