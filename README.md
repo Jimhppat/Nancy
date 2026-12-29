@@ -31,7 +31,8 @@ Nancy/
 │       ├── Nancy.Core.Abstractions/     # 纯微内核插件与通信契约（零依赖）
 │       └── Nancy.Core.Kernel/           # 纯微内核引擎实现
 └── tests/
-    └── Nancy.Core.Kernel.Tests/         # 核心单元与集成测试
+    ├── Nancy.Core.Domain.Tests/         # 老化领域业务规则单元测试
+    └── Nancy.Core.Kernel.Tests/         # 微内核单元与集成测试
 ```
 
 ## 文档索引

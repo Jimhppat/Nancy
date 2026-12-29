@@ -19,6 +19,14 @@
 - [x] `Plugins/PluginRegistration.cs`、`PluginLifecycleRunner.cs`、`KernelEngine.cs`：两阶段启动、逆序停机、异常回滚与异步销毁编排
 - [x] `Nancy.Core.Kernel.Tests`：16 项单元测试全部通过
 
-## 阶段 3：`Nancy.Core.Domain` 核心业务规则层（下一阶段）
+## 阶段 3：`Nancy.Core.Domain` 老化测试核心领域层（已完成）
 
-- [ ] 对齐老化测试当前必需的核心业务规则后按需落地领域模型与单元测试
+- [x] `Aging/AgingState.cs` & `AgingStateExtensions.cs`：产品老化状态枚举与终态流转守卫
+- [x] `Aging/TestItemRule.cs`、`TestSample.cs`、`AgingFailureInfo.cs`：测试项合格区间、防抖阈值、采样记录与不良快照
+- [x] `Aging/AgingSpecification.cs`：目标总时长与必测项规则集合校验
+- [x] `Aging/ItemEvaluationTracker.cs` & `AgingSession.cs`：连续不良时间防抖、恢复清零、漏采拦截与到期合格结算聚合根
+- [x] `Nancy.Core.Domain.Tests`：8 项领域规则单元测试全部通过
+
+## 阶段 4：`Nancy.Core.Application` 六边形业务端口与用例编排（下一阶段）
+
+- [ ] 定义老化测试输入/输出端口（Ports）并编排老化启动、采样输入、进度结算及内核事件发布用例
