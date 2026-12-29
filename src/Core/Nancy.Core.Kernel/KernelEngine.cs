@@ -16,6 +16,7 @@ public sealed class KernelEngine : IAsyncDisposable
     private readonly SemaphoreSlim _lifecycleGate = new(1, 1);
     private readonly List<PluginRegistration> _registrations = [];
     private readonly Dictionary<string, PluginRegistration> _registrationMap = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ServiceRegistry _services;
     private readonly IDisposable? _ownedEventBus;
     private readonly PluginStateCoordinator _coordinator;
     private readonly TimeSpan _pluginShutdownTimeout;
@@ -27,7 +28,7 @@ public sealed class KernelEngine : IAsyncDisposable
 
     // 初始化内核引擎及单插件停机硬超时阈值
     public KernelEngine(
-        IServiceRegistry? services = null,
+        ServiceRegistry? services = null,
         IKernelEventBus? eventBus = null,
         TimeSpan? pluginShutdownTimeout = null)
     {
@@ -40,7 +41,7 @@ public sealed class KernelEngine : IAsyncDisposable
         }
 
         _pluginShutdownTimeout = timeout;
-        Services = services ?? new ServiceRegistry();
+        _services = services ?? new ServiceRegistry();
 
         if (eventBus is null)
         {
@@ -53,10 +54,10 @@ public sealed class KernelEngine : IAsyncDisposable
             EventBus = eventBus;
         }
 
-        _coordinator = new PluginStateCoordinator(Services, EventBus);
+        _coordinator = new PluginStateCoordinator(_services, EventBus, _pluginShutdownTimeout);
     }
 
-    public IServiceRegistry Services { get; }
+    public IServiceRegistry Services => _services;
 
     public IKernelEventBus EventBus { get; }
 
@@ -112,7 +113,6 @@ public sealed class KernelEngine : IAsyncDisposable
                 .ConfigureAwait(false);
 
             registration.RebuildFromFactory();
-            _orderedRegistrations = null;
             PluginLifecycleRunner.ThrowIfErrors(errors);
         }
         finally
@@ -143,16 +143,20 @@ public sealed class KernelEngine : IAsyncDisposable
                 throw new InvalidOperationException("KernelEngine is already running.");
             }
 
-            var ordered = EnsureOrderedRegistrations();
+            var ordered = ResolveOrderedRegistrations();
             EnsureNoFaultedPlugins(ordered);
 
-            await PluginLifecycleRunner
-                .InitializeAllAsync(ordered, _coordinator, cancellationToken)
-                .ConfigureAwait(false);
-            await PluginLifecycleRunner
-                .StartAllWithRollbackAsync(ordered, _coordinator, _pluginShutdownTimeout, cancellationToken)
+            var notificationErrors = await PluginLifecycleRunner
+                .InitializeAndStartAsync(ordered, _coordinator, _pluginShutdownTimeout, cancellationToken)
                 .ConfigureAwait(false);
             _isRunning = true;
+
+            if (notificationErrors.Count > 0)
+            {
+                throw new AggregateException(
+                    "Kernel started, but state-change subscribers failed.",
+                    notificationErrors);
+            }
         }
         finally
         {
@@ -234,14 +238,9 @@ public sealed class KernelEngine : IAsyncDisposable
         throw new KeyNotFoundException($"Plugin '{pluginId}' is not registered.");
     }
 
-    // 冻结注册表并解析拓扑正序插件列表
-    private IReadOnlyList<PluginRegistration> EnsureOrderedRegistrations()
+    // 冻结注册表并按当前描述重新解析拓扑正序
+    private IReadOnlyList<PluginRegistration> ResolveOrderedRegistrations()
     {
-        if (_orderedRegistrations is not null)
-        {
-            return _orderedRegistrations;
-        }
-
         List<PluginRegistration> snapshot;
         lock (_registrySync)
         {
