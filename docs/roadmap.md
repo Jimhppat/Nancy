@@ -34,6 +34,13 @@
 - [x] `Aging/Plugins/AgingApplicationPlugin.cs`：微内核定长通道端口装配、运行态上电门控与停机自动断电保护插件
 - [x] `Nancy.Core.Application.Tests`：9 项覆盖系统校时跳变免疫、脏数据隔离、触点粘连总急停、47h 掉电续跑与 0GC 线程分配验证测试全部通过
 
-## 阶段 5：外围硬件与宿主适配器插件接入（下一阶段）
+## 阶段 5：外围掉电存储、后台调度与虚拟老化柜仿真插件（已完成）
 
-- [ ] 实现老化电源/急停控制、数据采集与本地掉电检查点/结果存储外围适配器插件，对接核心层六边形端口形成运行闭环
+- [x] `Nancy.Plugins.Storage`：64 位校验和二进制编码、物理刷盘双代备份原子替换检查点库 `AtomicFileCheckpointStore`、追加写盘归档器 `JsonLinesResultSinkStore` 与 `LocalStoragePlugin`
+- [x] `Nancy.Plugins.Scheduler`：基于双 `PeriodicTimer` 的全机台看门狗巡检与检查点周期落盘插件 `AgingSchedulerPlugin`，支持单拍异常隔离与运行期致命故障上报
+- [x] `Nancy.Plugins.Simulation`：定长预分配虚拟老化柜状态 `SimulatedCabinetState`（支持过流、短路、断线 `NaN`、静默失联与触点粘连故障注入）、被驱动电源插件 `SimulatedPowerPlugin` 与 0GC 批量采集插件 `SimulatedDaqPlugin`
+- [x] `Nancy.Plugins.Tests`：5 项覆盖主文件损坏回退 `.bak`、五插件全自动闭环、跨重启磁盘检查点续跑与 500 轮 `ScanOnceAsync` 0GC 分配测试全部通过（全库共 139 项测试通过）
+
+## 阶段 6：宿主运行入口与上位机监控/真实通讯驱动接入（下一阶段）
+
+- [ ] 构建微内核宿主启动程序与 Avalonia MVVM 工位实时监控界面（或真实 Modbus/串口硬件通讯适配器插件），直接对接现有输入/输出端口运行

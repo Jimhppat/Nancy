@@ -2,19 +2,27 @@
 
 ## 1. 工程与依赖关系
 
-当前解决方案 `Nancy.Kernel.slnx` 包含 4 个核心类库与 3 个测试工程，统一通过根目录 `Directory.Build.props` 锁定 `net10.0`、`C# 14` 与 `Nullable`：
+当前解决方案 `Nancy.Kernel.slnx` 包含 4 个核心类库、3 个外围适配器插件类库与 4 个测试工程，统一通过根目录 `Directory.Build.props` 锁定 `net10.0`、`C# 14` 与 `Nullable`：
 
 ```mermaid
 flowchart TD
     Kernel["Nancy.Core.Kernel"] --> Abstractions["Nancy.Core.Abstractions"]
     Application["Nancy.Core.Application"] --> Abstractions
     Application --> Domain["Nancy.Core.Domain"]
+    Storage["Nancy.Plugins.Storage"] --> Application
+    Storage --> Abstractions
+    Scheduler["Nancy.Plugins.Scheduler"] --> Application
+    Scheduler --> Abstractions
+    Simulation["Nancy.Plugins.Simulation"] --> Application
+    Simulation --> Domain
+    Simulation --> Abstractions
+    PluginsTests["Nancy.Plugins.Tests"] --> Storage
+    PluginsTests --> Scheduler
+    PluginsTests --> Simulation
+    PluginsTests --> Kernel
     ApplicationTests["Nancy.Core.Application.Tests"] --> Application
-    ApplicationTests --> Domain
     ApplicationTests --> Kernel
-    ApplicationTests --> Abstractions
     KernelTests["Nancy.Core.Kernel.Tests"] --> Kernel
-    KernelTests --> Abstractions
     DomainTests["Nancy.Core.Domain.Tests"] --> Domain
 ```
 
@@ -22,7 +30,10 @@ flowchart TD
 - **`Nancy.Core.Kernel`**：已实现微内核引擎、单插件停机硬超时保护、依赖权限隔离服务视图与无锁异步事件总线（仅依赖 `Nancy.Core.Abstractions`）。
 - **`Nancy.Core.Domain`**：已实现基于单调时钟的老化状态机、软/硬双层保护阈值、传感器断线与通信看门狗隔离、断点续跑时长累加及无异常热路径判定（零外部依赖）。
 - **`Nancy.Core.Application`**：已实现老化测试定长通道预分配、六边形输入/输出端口、分闸重试与触点粘连锁死急停、掉电检查点持久化及微内核桥接插件（引用 `Nancy.Core.Domain` 与 `Nancy.Core.Abstractions`）。
-- **`Nancy.Core.Kernel.Tests`、`Nancy.Core.Domain.Tests` & `Nancy.Core.Application.Tests`**：`xUnit` 测试工程，共 134 项测试覆盖微内核契约与停机超时、工控安全保护边界及 0GC 热路径。
+- **`Nancy.Plugins.Storage`**：已实现本地物理刷盘双代备份检查点存储与追加式 JSONL 终态结果归档插件（引用 `Nancy.Core.Application` 与 `Nancy.Core.Abstractions`）。
+- **`Nancy.Plugins.Scheduler`**：已实现基于双 `PeriodicTimer` 的后台看门狗巡检与周期检查点落盘调度插件（引用 `Nancy.Core.Application` 与 `Nancy.Core.Abstractions`）。
+- **`Nancy.Plugins.Simulation`**：已实现拆分为被驱动电源/总急停插件与 0GC 批量采集驱动插件的虚拟老化柜仿真套件（引用 `Nancy.Core.Application`、`Nancy.Core.Domain` 与 `Nancy.Core.Abstractions`）。
+- **`Nancy.Core.Kernel.Tests`、`Nancy.Core.Domain.Tests`、`Nancy.Core.Application.Tests` & `Nancy.Plugins.Tests`**：`xUnit` 测试工程，共 139 项测试覆盖微内核契约、工控安全保护边界、掉电恢复闭环及全链路 0GC 热路径。
 
 ## 2. 已落地模块：`Nancy.Core.Abstractions`
 
@@ -51,5 +62,23 @@ flowchart TD
 - **`Aging/Models/`**：定义 24B 非托管单调时钟采样点 `AgingSamplePoint`、无异常通道状态码 `SampleIngestStatus`、批量统计 `BatchIngestReport`、巡检统计 `PatrolSweepReport`、带故障锁死标记的 `AgingSlotSnapshot`、终态归档 `AgingSessionResult` 及掉电恢复检查点 `AgingSlotCheckpoint`。
 - **`Aging/Events/AgingSessionStateChangedEvent` & `AgingSlotHardwareFaultEvent`**：定义值类型工位状态流转事件与分闸失败硬件锁死告警事件。
 - **`Aging/Ports/`**：输入端口包含 `IAgingControlPort`（启动、断点续跑、中止、看门狗巡检、检查点刷盘与故障工位解锁）、`IAgingSampleIngressPort`（单点与批量零分配无异常采样）与 `IAgingSnapshotQueryPort`（定长容量、快照、单项状态与检查点拷贝）；输出端口包含 `IAgingSlotPowerPort`（上下电与整柜总急停 `EmergencyTripAsync`）、`IAgingResultSinkPort` 与 `IAgingCheckpointPort`。
-- **`Aging/Services/`**：`AgingSlotRegistry` 开机按固定物理容量一次性预分配 `AgingSlotContext[]` 数组；`AgingSampleIngressEngine` 与 `AgingPatrolCoordinator` 实现 0GC 采样与巡检（单通道脏数据不中断整批采集）；`AgingHardwareActuator` 保障主控上电与旁路事件异常单向隔离，并在断电重试彻底失败时锁死工位、触发 `EmergencyTripAsync` 总急停；`AgingCheckpointCoordinator` 复用预分配缓冲刷写掉电检查点；`AgingOrchestrator` 统一编排全部用例并支持 `IAsyncDisposable` 安全排空。
-- **`Aging/Plugins/AgingApplicationPlugin`**：微内核插件入口，按机台容量装配输入/输出端口，绑定运行态上电门控并在 `StopAsync` 自动中止运行中工位执行断电保护。
+- **`Aging/Services/`**：`AgingSlotRegistry` 开机按固定物理容量一次性预分配 `AgingSlotContext[]` 数组；`AgingSampleIngressEngine` 与 `AgingPatrolCoordinator` 实现 0GC 采样与巡检（单通道脏数据不中断整批采集）；`AgingHardwareActuator` 保障主控上电与旁路事件异常单向隔离，在断电重试彻底失败时锁死工位并触发 `EmergencyTripAsync` 总急停，且在系统停机或设备故障断电时保留最新检查点；`AgingCheckpointCoordinator` 复用预分配缓冲刷写掉电检查点；`AgingOrchestrator` 统一编排全部用例并支持 `IAsyncDisposable` 安全排空。
+- **`Aging/Plugins/AgingApplicationPlugin`**：微内核插件入口（`nancy.aging.application`），按机台容量装配输入/输出端口，绑定运行态上电门控，并在 `StopAsync` 封闭新入口、切断运行中工位电源同时通过 `SuspendRunningForShutdownAsync` 保存最新检查点。
+
+## 6. 已落地模块：`Nancy.Plugins.Storage`
+
+- **`IAgingCheckpointReaderPort`**：提供冷启动加载有效磁盘掉电检查点列表的只读端口 `LoadCheckpointsAsync`。
+- **`CheckpointBinaryCodec` & `AtomicFileCheckpointStore`**：采用 `"NCHK"` 魔数头、版本号与尾部 64 位 FNV-1a 校验和编码检查点；落盘时先向 `checkpoints.tmp` 写入并执行 `Flush(flushToDisk: true)` 物理同步，再将旧主文件轮转为 `checkpoints.bak` 并原子重命名覆盖 `checkpoints.dat`，主文件半写损坏时自动回退至 `.bak` 备份恢复。
+- **`JsonLinesResultSinkStore`**：实现 `IAgingResultSinkPort`，复用 `ArrayBufferWriter<byte>` 与 `Utf8JsonWriter` 将终态记录追加写入 `aging-results.jsonl` 并物理同步落盘，对 `NaN`/`Infinity` 传感器故障值进行安全哨兵转换。
+- **`LocalStoragePlugin`**：被驱动存储插件（`nancy.aging.storage.local`），初始化时预热磁盘检查点并注册 `IAgingCheckpointPort`、`IAgingCheckpointReaderPort` 与 `IAgingResultSinkPort`。
+
+## 7. 已落地模块：`Nancy.Plugins.Scheduler`
+
+- **`AgingSchedulerOptions` & `AgingSchedulerCycleFaultEvent`**：封装看门狗巡检周期 `PatrolInterval` 与检查点刷盘周期 `CheckpointFlushInterval` 正数校验，以及值类型单拍周期异常告警事件。
+- **`AgingSchedulerPlugin`**：驱动调度插件（`nancy.aging.scheduler`），声明依赖 `nancy.aging.application`，启动两条基于 `PeriodicTimer` 的后台循环分别调用 `PatrolAllSlotsAsync` 与 `FlushCheckpointsAsync`；单轮非致命异常发布 `AgingSchedulerCycleFaultEvent` 保持在线，对象已销毁或循环致命异常调用 `ReportFaultAsync` 上报微内核。
+
+## 8. 已落地模块：`Nancy.Plugins.Simulation`
+
+- **`SimulatedChannelConfig`、`ISimulatedCabinetController`、`ISimulatedDaqScanner` & `SimulatedDaqCycleFaultEvent`**：定义定长通道标称值/纹波/故障覆写值结构、运行时故障注入接口、零分配单帧扫描接口及采集周期异常事件。
+- **`SimulatedCabinetState`**：开机按固定工位与测试项容量一次性预分配二维通道数组，实现 `IAgingSlotPowerPort` 与 `ISimulatedCabinetController`，支持确定性零分配三角波纹波生成，以及过流、短路、传感器断线（`NaN`）、通信静默失联与继电器触点粘连分闸失败等故障注入。
+- **`SimulatedPowerPlugin` & `SimulatedDaqPlugin`**：按有向无环拓扑拆分为被驱动电源插件（`nancy.aging.simulation.power`）与驱动采集插件（`nancy.aging.simulation.daq`，依赖电源与应用插件），确保逆序停机时采集先停、应用层断电收尾、底层电源最后卸载；`SimulatedDaqPlugin` 复用预分配 `_slotSnapshots` 与 `_sampleBatch` 缓冲实现全链路 0GC `ScanOnceAsync` 扫描及可选 `PeriodicTimer` 自动采集。
