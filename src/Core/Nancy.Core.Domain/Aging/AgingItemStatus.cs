@@ -5,7 +5,7 @@ public readonly record struct AgingItemStatus(
     int ItemIndex,
     string ItemId,
     double? LastValue,
-    DateTimeOffset? LastSampledAt,
+    TimeSpan? LastSampledElapsed,
     bool HasPassedSample,
     bool HasActiveFailure,
-    DateTimeOffset? ActiveFailureStartedAt);
+    TimeSpan? ActiveFailureStartedElapsed);

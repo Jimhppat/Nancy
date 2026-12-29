@@ -3,62 +3,88 @@ using Nancy.Core.Domain.Aging;
 
 namespace Nancy.Core.Application.Aging.Services;
 
-// 单工位并发门控与老化会话状态容器
+// 单工位定长预分配状态、门控与故障锁死容器
 internal sealed class AgingSlotContext : IDisposable, IAsyncDisposable
 {
     private readonly Lock _sync = new();
     private AgingSession? _session;
+    private long _runStartTimestamp;
+    private DateTimeOffset _originalStartedAtUtc;
+    private DateTimeOffset? _completedAtUtc;
     private bool _isFinalizing;
+    private bool _isFaultLocked;
     private int _disposed;
 
-    // 初始化指定编号的工位运行上下文
-    public AgingSlotContext(int slotId)
-    {
-        SlotId = slotId;
-    }
+    // 初始化指定物理通道编号的工位上下文
+    public AgingSlotContext(int slotId) => SlotId = slotId;
 
     public int SlotId { get; }
 
     public SemaphoreSlim LifecycleGate { get; } = new(1, 1);
 
-    public bool HasSession => Volatile.Read(ref _session) is not null;
+    public bool IsConfigured
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _session is not null || _isFaultLocked;
+            }
+        }
+    }
 
-    // 校验当前工位允许启动新的老化会话
+    // 校验当前工位未锁死且无运行中的会话
     public void EnsureCanStart()
+    {
+        lock (_sync)
+        {
+            if (_isFaultLocked)
+            {
+                throw new InvalidOperationException(
+                    $"Aging slot '{SlotId}' is hardware fault-locked and requires manual unlock.");
+            }
+
+            if (_isFinalizing || (_session is not null && !_session.State.IsTerminal()))
+            {
+                throw new InvalidOperationException($"Aging slot '{SlotId}' already has an active session.");
+            }
+        }
+    }
+
+    // 挂载并启动会话，记录单调时钟与日历起点
+    public void AttachRunningSession(AgingSession session, long startTimestamp, DateTimeOffset originalStartedAtUtc)
+    {
+        lock (_sync)
+        {
+            session.Start();
+            _runStartTimestamp = startTimestamp;
+            _originalStartedAtUtc = originalStartedAtUtc;
+            _completedAtUtc = null;
+            _isFinalizing = false;
+            Volatile.Write(ref _session, session);
+        }
+    }
+
+    // 将工位置为分闸失败硬件故障永久锁死态
+    public void LockHardwareFault()
+    {
+        lock (_sync)
+        {
+            _isFaultLocked = true;
+        }
+    }
+
+    // 人工排障确认后解除工位的硬件故障锁死态
+    public void UnlockHardwareFault()
     {
         lock (_sync)
         {
             if (_isFinalizing || (_session is not null && !_session.State.IsTerminal()))
             {
-                throw new InvalidOperationException(
-                    $"Aging slot '{SlotId}' already has an active session.");
-            }
-        }
-    }
-
-    // 挂载已启动会话并返回是否首次激活
-    public bool AttachRunningSession(AgingSession session)
-    {
-        lock (_sync)
-        {
-            var isFirstActivation = _session is null;
-            Volatile.Write(ref _session, session);
-            _isFinalizing = false;
-            return isFirstActivation;
-        }
-    }
-
-    // 启动事件发布失败时回滚会话为中止态
-    public void AbortOnStartupFailure(DateTimeOffset abortedAt)
-    {
-        lock (_sync)
-        {
-            if (_session is { State: AgingState.Running } session)
-            {
-                session.Abort(ClampToWatermark(session, abortedAt));
+                throw new InvalidOperationException($"Cannot unlock aging slot '{SlotId}' while active.");
             }
 
-            _isFinalizing = false;
+            _isFaultLocked = false;
         }
     }
 
@@ -77,42 +103,110 @@ internal sealed class AgingSlotContext : IDisposable, IAsyncDisposable
         }
     }
 
-    // 线程安全评估单点采样并捕获不良跃迁
-    public AgingState EvaluateSample(
+    // 热路径无异常评估单调采样点并捕获断电跃迁
+    public SampleIngestStatus EvaluateSample(
         in AgingSamplePoint sample,
-        out bool evaluated,
-        out bool transitionedToFailed,
+        TimeProvider timeProvider,
+        out bool transitioned,
         out AgingSessionResult terminalResult)
     {
         lock (_sync)
         {
-            var session = GetRequiredSessionUnsafe();
-            if (session.State != AgingState.Running)
+            transitioned = false;
+            terminalResult = default;
+
+            if (_isFaultLocked)
             {
-                evaluated = false;
-                transitionedToFailed = false;
-                terminalResult = default;
-                return session.State;
+                return SampleIngestStatus.SlotFaultLocked;
             }
 
-            evaluated = true;
-            var nextState = session.RecordSample(sample.ItemIndex, sample.Value, sample.SampledAt);
-            if (nextState != AgingState.Failed)
+            if (_session is not { State: AgingState.Running } session)
             {
-                transitionedToFailed = false;
-                terminalResult = default;
-                return nextState;
+                return SampleIngestStatus.IgnoredInactive;
             }
 
-            _isFinalizing = true;
-            transitionedToFailed = true;
-            terminalResult = CreateResult(session);
-            return nextState;
+            if (sample.MonotonicTimestamp < _runStartTimestamp)
+            {
+                return SampleIngestStatus.TimestampRegression;
+            }
+
+            var runElapsed = timeProvider.GetElapsedTime(_runStartTimestamp, sample.MonotonicTimestamp);
+            if (!session.TryRecordSample(sample.ItemIndex, sample.Value, runElapsed, out var rejectReason))
+            {
+                return rejectReason == SampleRejectReason.InvalidItemIndex
+                    ? SampleIngestStatus.InvalidItemIndex
+                    : SampleIngestStatus.TimestampRegression;
+            }
+
+            if (session.State == AgingState.Running)
+            {
+                return SampleIngestStatus.Accepted;
+            }
+
+            terminalResult = MarkTerminalUnsafe(session, timeProvider.GetUtcNow());
+            transitioned = true;
+            return session.State == AgingState.DeviceFault
+                ? SampleIngestStatus.TriggeredDeviceFault
+                : SampleIngestStatus.TriggeredFailure;
         }
     }
 
-    // 线程安全校验到期条件并兼容采集时钟偏斜
-    public bool TrySettle(DateTimeOffset evaluatedAt, out AgingSessionResult terminalResult)
+    // 主动巡检看门狗失联、防抖超时与满时长合格
+    public bool TryEvaluatePatrol(
+        long nowTimestamp,
+        DateTimeOffset nowUtc,
+        TimeProvider timeProvider,
+        out AgingState state,
+        out bool transitioned,
+        out AgingSessionResult terminalResult)
+    {
+        lock (_sync)
+        {
+            transitioned = false;
+            terminalResult = default;
+
+            if (_session is null)
+            {
+                state = AgingState.Pending;
+                return false;
+            }
+
+            if (_session.State != AgingState.Running)
+            {
+                state = _session.State;
+                return true;
+            }
+
+            var runElapsed = AgingSlotSnapshotBuilder.ClampRunElapsed(_session, _runStartTimestamp, nowTimestamp, timeProvider);
+            state = _session.EvaluatePatrol(runElapsed);
+
+            if (state != AgingState.Running)
+            {
+                terminalResult = MarkTerminalUnsafe(_session, nowUtc);
+                transitioned = true;
+            }
+
+            return true;
+        }
+    }
+
+    // 将运行中会话标记为中止并生成终态结果快照
+    public AgingSessionResult AbortRunning(long nowTimestamp, DateTimeOffset nowUtc, TimeProvider timeProvider)
+    {
+        lock (_sync)
+        {
+            var session = GetRequiredSessionUnsafe();
+            session.Abort(AgingSlotSnapshotBuilder.ClampRunElapsed(session, _runStartTimestamp, nowTimestamp, timeProvider));
+            return MarkTerminalUnsafe(session, nowUtc);
+        }
+    }
+
+    // 仅当工位处于运行态时执行安全中止
+    public bool TryAbortIfRunning(
+        long nowTimestamp,
+        DateTimeOffset nowUtc,
+        TimeProvider timeProvider,
+        out AgingSessionResult terminalResult)
     {
         lock (_sync)
         {
@@ -122,55 +216,13 @@ internal sealed class AgingSlotContext : IDisposable, IAsyncDisposable
                 return false;
             }
 
-            if (IsBehindSessionWatermark(session, evaluatedAt))
-            {
-                terminalResult = default;
-                return false;
-            }
-
-            if (!session.TryComplete(evaluatedAt))
-            {
-                terminalResult = default;
-                return false;
-            }
-
-            _isFinalizing = true;
-            terminalResult = CreateResult(session);
+            session.Abort(AgingSlotSnapshotBuilder.ClampRunElapsed(session, _runStartTimestamp, nowTimestamp, timeProvider));
+            terminalResult = MarkTerminalUnsafe(session, nowUtc);
             return true;
         }
     }
 
-    // 将运行中会话标记为中止并兼容采集时钟偏斜
-    public AgingSessionResult AbortRunning(DateTimeOffset abortedAt)
-    {
-        lock (_sync)
-        {
-            var session = GetRequiredSessionUnsafe();
-            session.Abort(ClampToWatermark(session, abortedAt));
-            _isFinalizing = true;
-            return CreateResult(session);
-        }
-    }
-
-    // 仅当会话处于运行态时执行安全中止
-    public bool TryAbortIfRunning(DateTimeOffset abortedAt, out AgingSessionResult terminalResult)
-    {
-        lock (_sync)
-        {
-            if (_session is not { State: AgingState.Running } session)
-            {
-                terminalResult = default;
-                return false;
-            }
-
-            session.Abort(ClampToWatermark(session, abortedAt));
-            _isFinalizing = true;
-            terminalResult = CreateResult(session);
-            return true;
-        }
-    }
-
-    // 清除终态收尾标记以允许后续复用工位
+    // 清除终态收尾标记以释放工位生命周期锁定
     public void CompleteFinalization()
     {
         lock (_sync)
@@ -180,30 +232,22 @@ internal sealed class AgingSlotContext : IDisposable, IAsyncDisposable
     }
 
     // 生成当前工位零分配实时监控状态快照
-    public bool TryCreateSnapshot(DateTimeOffset observedAt, out AgingSlotSnapshot snapshot)
+    public bool TryCreateSnapshot(long nowTimestamp, TimeProvider timeProvider, out AgingSlotSnapshot snapshot)
     {
         lock (_sync)
         {
-            if (_session is null)
-            {
-                snapshot = default;
-                return false;
-            }
+            return AgingSlotSnapshotBuilder.TryBuildSnapshot(
+                SlotId, _session, _isFaultLocked, _runStartTimestamp, _originalStartedAtUtc, _completedAtUtc, nowTimestamp, timeProvider, out snapshot);
+        }
+    }
 
-            var elapsed = ComputeElapsed(_session, observedAt);
-            snapshot = new AgingSlotSnapshot(
-                SlotId,
-                _session.ProductId,
-                _session.State,
-                elapsed,
-                _session.Specification.TargetDuration,
-                _session.Specification.Rules.Count,
-                _session.AreAllItemsVerified,
-                _session.HasActiveFailure,
-                _session.StartedAt,
-                _session.CompletedAt,
-                _session.Failure);
-            return true;
+    // 为运行中工位生成零分配断点续跑检查点快照
+    public bool TryCreateCheckpoint(long nowTimestamp, DateTimeOffset nowUtc, TimeProvider timeProvider, out AgingSlotCheckpoint checkpoint)
+    {
+        lock (_sync)
+        {
+            return AgingSlotSnapshotBuilder.TryBuildCheckpoint(
+                SlotId, _session, _isFaultLocked, _runStartTimestamp, _originalStartedAtUtc, nowTimestamp, nowUtc, timeProvider, out checkpoint);
         }
     }
 
@@ -232,56 +276,21 @@ internal sealed class AgingSlotContext : IDisposable, IAsyncDisposable
     // 幂等释放工位持有的生命周期信号量
     public void Dispose()
     {
-        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        if (Interlocked.Exchange(ref _disposed, 1) == 0)
         {
-            return;
+            LifecycleGate.Dispose();
         }
-
-        LifecycleGate.Dispose();
     }
 
     // 获取已挂载会话，未配置时抛出异常
     private AgingSession GetRequiredSessionUnsafe() =>
         _session ?? throw new KeyNotFoundException($"Aging slot '{SlotId}' has no configured session.");
 
-    // 判断观测时间是否落后于启动或最新采样时间
-    private static bool IsBehindSessionWatermark(AgingSession session, DateTimeOffset observedAt) =>
-        observedAt < session.StartedAt!.Value ||
-        (session.LastSampledAt.HasValue && observedAt < session.LastSampledAt.Value);
-
-    // 将时间戳对齐至不早于启动与最新采样水位线
-    private static DateTimeOffset ClampToWatermark(AgingSession session, DateTimeOffset candidate)
+    // 记录终态完成日历时间并构建结算结果值对象
+    private AgingSessionResult MarkTerminalUnsafe(AgingSession session, DateTimeOffset completedAtUtc)
     {
-        var floor = session.StartedAt ?? candidate;
-        if (session.LastSampledAt.HasValue && session.LastSampledAt.Value > floor)
-        {
-            floor = session.LastSampledAt.Value;
-        }
-
-        return candidate < floor ? floor : candidate;
+        _completedAtUtc = completedAtUtc;
+        _isFinalizing = true;
+        return AgingSlotSnapshotBuilder.BuildResult(SlotId, session, _originalStartedAtUtc, completedAtUtc);
     }
-
-    // 计算当前老化会话累计已运行时长
-    private static TimeSpan ComputeElapsed(AgingSession session, DateTimeOffset observedAt)
-    {
-        if (!session.StartedAt.HasValue)
-        {
-            return TimeSpan.Zero;
-        }
-
-        var endTimestamp = session.CompletedAt ?? observedAt;
-        var delta = endTimestamp - session.StartedAt.Value;
-        return delta > TimeSpan.Zero ? delta : TimeSpan.Zero;
-    }
-
-    // 根据终态会话构建零分配结算结果值对象
-    private AgingSessionResult CreateResult(AgingSession session) =>
-        new(
-            SlotId,
-            session.ProductId,
-            session.State,
-            session.StartedAt!.Value,
-            session.CompletedAt!.Value,
-            session.Specification.TargetDuration,
-            session.Failure);
 }

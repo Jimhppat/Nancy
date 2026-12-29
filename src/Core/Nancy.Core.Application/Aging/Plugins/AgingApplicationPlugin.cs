@@ -10,19 +10,28 @@ public sealed class AgingApplicationPlugin : IPlugin
     public const string DefaultPluginId = "nancy.aging.application";
 
     private readonly TimeProvider? _timeProvider;
+    private readonly int _slotCapacity;
+    private readonly int _maxPowerOffAttempts;
     private AgingOrchestrator? _orchestrator;
 
-    // 构建老化应用插件并声明前置依赖与时钟
+    // 构建老化应用插件并配置机台定长通道容量
     public AgingApplicationPlugin(
         IEnumerable<string>? dependencies = null,
-        TimeProvider? timeProvider = null)
+        TimeProvider? timeProvider = null,
+        int slotCapacity = AgingOrchestrator.DefaultSlotCapacity,
+        int maxPowerOffAttempts = AgingOrchestrator.DefaultPowerOffAttempts)
     {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(slotCapacity);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxPowerOffAttempts);
+
         Descriptor = new PluginDescriptor(
             DefaultPluginId,
             "Nancy Aging Application",
             new Version(1, 0, 0),
             dependencies);
         _timeProvider = timeProvider;
+        _slotCapacity = slotCapacity;
+        _maxPowerOffAttempts = maxPowerOffAttempts;
     }
 
     public PluginDescriptor Descriptor { get; }
@@ -35,12 +44,16 @@ public sealed class AgingApplicationPlugin : IPlugin
 
         var powerPort = context.Services.ResolveRequired<IAgingSlotPowerPort>();
         context.Services.TryResolve<IAgingResultSinkPort>(out var resultSink);
+        context.Services.TryResolve<IAgingCheckpointPort>(out var checkpointPort);
 
         var orchestrator = new AgingOrchestrator(
             context.EventBus,
             powerPort,
             resultSink,
-            _timeProvider);
+            checkpointPort,
+            _timeProvider,
+            _slotCapacity,
+            _maxPowerOffAttempts);
         orchestrator.SetAcceptingSessions(false);
 
         context.Services.Register<IAgingControlPort>(orchestrator);

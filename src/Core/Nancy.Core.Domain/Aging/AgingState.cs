@@ -12,8 +12,11 @@ public enum AgingState
     // 跑满时长且全部测试项达标
     Passed,
 
-    // 超出连续不良时间判定为不良品
+    // 被测品超限判定为不良品
     Failed,
+
+    // 传感器异常或通信失联设备故障
+    DeviceFault,
 
     // 人工或外部指令中止
     Aborted

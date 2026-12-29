@@ -178,4 +178,61 @@ public sealed class KernelIsolationAndRecoveryTests
             ],
             stateEvents.Select(item => (item.PreviousState, item.CurrentState)).ToArray());
     }
+
+    // 验证运行期主动报障时立即隔离并清理服务
+    [Fact]
+    public async Task ReportFaultAsync_DuringRuntime_ShouldIsolatePluginAndCleanServices()
+    {
+        var timeline = new List<string>();
+        var faultEvents = new List<PluginFaulted>();
+        IPluginContext? driverContext = null;
+
+        await using var engine = new KernelEngine();
+        using var sub = engine.EventBus.Subscribe<PluginFaulted>((evt, _) =>
+        {
+            faultEvents.Add(evt);
+            return ValueTask.CompletedTask;
+        });
+
+        engine.RegisterPlugin(() => new RecordingPlugin(
+            "plugin.modbus",
+            timeline,
+            onInitialize: (ctx, _) =>
+            {
+                driverContext = ctx;
+                ctx.Services.Register<IDriverContract>(new DriverService(1));
+                return Task.CompletedTask;
+            }));
+
+        await engine.StartAsync();
+        Assert.True(engine.Services.TryResolve<IDriverContract>(out _));
+
+        await driverContext!.ReportFaultAsync(new IOException("RS485 disconnected."));
+
+        Assert.Equal(PluginState.Faulted, engine.GetPluginState("plugin.modbus"));
+        Assert.False(engine.Services.TryResolve<IDriverContract>(out _));
+        Assert.Single(faultEvents);
+    }
+
+    // 验证上层停机卡死超时后仍安全停止底层插件
+    [Fact]
+    public async Task StopAsync_WhenUpperPluginHangs_ShouldTimeoutAndStillStopLowerPlugin()
+    {
+        var timeline = new List<string>();
+        var neverCompletes = new TaskCompletionSource();
+
+        await using var engine = new KernelEngine(pluginShutdownTimeout: TimeSpan.FromMilliseconds(60));
+        engine.RegisterPlugin(() => new RecordingPlugin("plugin.power", timeline));
+        engine.RegisterPlugin(() => new RecordingPlugin(
+            "plugin.hung.mes",
+            timeline,
+            dependencies: ["plugin.power"],
+            onStop: _ => neverCompletes.Task));
+
+        await engine.StartAsync();
+        await Assert.ThrowsAsync<TimeoutException>(() => engine.StopAsync());
+
+        Assert.Equal(PluginState.Faulted, engine.GetPluginState("plugin.hung.mes"));
+        Assert.Equal(PluginState.Stopped, engine.GetPluginState("plugin.power"));
+    }
 }

@@ -5,7 +5,7 @@ using Nancy.Core.Domain.Aging;
 
 namespace Nancy.Core.Application.Aging.Services;
 
-// 老化测试六边形端口编排与零分配调度核心
+// 老化测试定长通道编排与零分配调度核心
 public sealed class AgingOrchestrator :
     IAgingControlPort,
     IAgingSampleIngressPort,
@@ -13,77 +13,83 @@ public sealed class AgingOrchestrator :
     IDisposable,
     IAsyncDisposable
 {
-    private readonly AgingSlotRegistry _slots = new();
-    private readonly AgingTransitionExecutor _transitionExecutor;
+    public const int DefaultSlotCapacity = 64;
+    public const int DefaultPowerOffAttempts = 3;
+
+    private readonly AgingSlotRegistry _slots;
+    private readonly AgingHardwareActuator _actuator;
+    private readonly AgingSampleIngressEngine _ingressEngine;
+    private readonly AgingPatrolCoordinator _patrolCoordinator;
+    private readonly AgingCheckpointCoordinator _checkpointCoordinator;
     private readonly TimeProvider _timeProvider;
     private int _acceptingSessions = 1;
     private int _disposed;
 
-    // 初始化老化编排器及输出端口与时钟依赖
+    // 按固定通道容量与断电重试策略初始化编排器
     public AgingOrchestrator(
         IKernelEventBus eventBus,
         IAgingSlotPowerPort powerPort,
         IAgingResultSinkPort? resultSink = null,
-        TimeProvider? timeProvider = null)
+        IAgingCheckpointPort? checkpointPort = null,
+        TimeProvider? timeProvider = null,
+        int slotCapacity = DefaultSlotCapacity,
+        int maxPowerOffAttempts = DefaultPowerOffAttempts)
     {
         ArgumentNullException.ThrowIfNull(eventBus);
         ArgumentNullException.ThrowIfNull(powerPort);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(slotCapacity);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxPowerOffAttempts);
 
-        _transitionExecutor = new AgingTransitionExecutor(eventBus, powerPort, resultSink);
         _timeProvider = timeProvider ?? TimeProvider.System;
+        _slots = new AgingSlotRegistry(slotCapacity);
+        _actuator = new AgingHardwareActuator(
+            eventBus,
+            powerPort,
+            resultSink,
+            checkpointPort,
+            maxPowerOffAttempts);
+        _ingressEngine = new AgingSampleIngressEngine(_slots, _actuator, _timeProvider);
+        _patrolCoordinator = new AgingPatrolCoordinator(_slots, _actuator, _timeProvider);
+        _checkpointCoordinator = new AgingCheckpointCoordinator(_slots, checkpointPort, _timeProvider);
     }
 
-    public int SlotCount => _slots.Count;
+    public int SlotCapacity => _slots.Capacity;
 
-    // 在指定工位上电并启动新的产品老化会话
-    public async ValueTask StartSessionAsync(
+    public int ConfiguredSlotCount => _slots.CountConfiguredSlots();
+
+    // 在指定物理工位上电并启动全新产品老化会话
+    public ValueTask StartSessionAsync(
         int slotId,
         string productId,
         AgingSpecification specification,
-        CancellationToken cancellationToken = default)
-    {
-        ThrowIfDisposed();
-        EnsureAcceptingSessions();
-        ArgumentOutOfRangeException.ThrowIfNegative(slotId);
-        var session = new AgingSession(productId, specification);
-        var slot = _slots.GetOrCreate(slotId);
+        CancellationToken cancellationToken = default) =>
+        StartOrResumeCoreAsync(slotId, productId, specification, TimeSpan.Zero, null, cancellationToken);
 
-        await slot.LifecycleGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+    // 从掉电检查点恢复累计时长并重新上电续跑
+    public ValueTask ResumeSessionAsync(
+        AgingSlotCheckpoint checkpoint,
+        AgingSpecification specification,
+        CancellationToken cancellationToken = default) =>
+        StartOrResumeCoreAsync(
+            checkpoint.SlotId,
+            checkpoint.ProductId,
+            specification,
+            checkpoint.AccumulatedDuration,
+            checkpoint.OriginalStartedAtUtc,
+            cancellationToken);
 
-        try
-        {
-            ThrowIfDisposed();
-            EnsureAcceptingSessions();
-            var isFirst = await _transitionExecutor
-                .StartSlotAsync(slot, session, _timeProvider, cancellationToken)
-                .ConfigureAwait(false);
-
-            if (isFirst)
-            {
-                _slots.PublishVisibleSlot(slot);
-            }
-        }
-        finally
-        {
-            slot.LifecycleGate.Release();
-        }
-    }
-
-    // 中止指定工位正在运行的老化并安全断电
+    // 中止指定工位正在运行的老化并安全切断电源
     public async ValueTask AbortSessionAsync(int slotId, CancellationToken cancellationToken = default)
     {
         ThrowIfDisposed();
-        var slot = _slots.GetRequiredConfigured(slotId);
-
+        var slot = _slots.GetRequiredSlot(slotId);
         await slot.LifecycleGate.WaitAsync(cancellationToken).ConfigureAwait(false);
 
         try
         {
             ThrowIfDisposed();
-            var result = slot.AbortRunning(_timeProvider.GetUtcNow());
-            await _transitionExecutor
-                .ExecuteTerminalSideEffectsAsync(slot, result, cancellationToken)
-                .ConfigureAwait(false);
+            var result = slot.AbortRunning(_timeProvider.GetTimestamp(), _timeProvider.GetUtcNow(), _timeProvider);
+            await _actuator.ExecuteTerminalSideEffectsAsync(slot, result, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -91,61 +97,46 @@ public sealed class AgingOrchestrator :
         }
     }
 
-    // 批量中止全部运行中工位并执行安全断电
+    // 批量中止全部运行中工位并执行安全断电保护
     public ValueTask AbortAllRunningAsync(CancellationToken cancellationToken = default)
     {
         ThrowIfDisposed();
-        return _transitionExecutor.AbortAllSlotsAsync(
-            _slots.OrderedSnapshot,
-            _timeProvider.GetUtcNow(),
-            cancellationToken);
+        return _patrolCoordinator.AbortAllSlotsAsync(cancellationToken);
     }
 
-    // 结算指定工位到期进度，达标时断电完结
-    public ValueTask<bool> TrySettleSlotAsync(int slotId, CancellationToken cancellationToken = default)
+    // 人工排障确认后解除指定工位的硬件故障锁死
+    public void UnlockFaultedSlot(int slotId)
     {
         ThrowIfDisposed();
-        cancellationToken.ThrowIfCancellationRequested();
-
-        var slot = _slots.GetRequiredConfigured(slotId);
-        return slot.TrySettle(_timeProvider.GetUtcNow(), out var passedResult)
-            ? _transitionExecutor.CompleteTransitionAsync(slot, passedResult, true, cancellationToken)
-            : ValueTask.FromResult(false);
+        _slots.GetRequiredSlot(slotId).UnlockHardwareFault();
     }
 
-    // 批量扫描运行中工位并结算到期合格会话
-    public ValueTask<int> SettleDueSessionsAsync(CancellationToken cancellationToken = default)
+    // 主动巡检单个工位的看门狗与到期合格状态
+    public ValueTask<AgingState> PatrolSlotAsync(int slotId, CancellationToken cancellationToken = default)
     {
         ThrowIfDisposed();
-        cancellationToken.ThrowIfCancellationRequested();
+        return _patrolCoordinator.PatrolSingleAsync(slotId, cancellationToken);
+    }
 
-        var snapshot = _slots.OrderedSnapshot;
-        var evaluatedAt = _timeProvider.GetUtcNow();
+    // 零分配巡检全机台工位看门狗与到期合格状态
+    public ValueTask<PatrolSweepReport> PatrolAllSlotsAsync(CancellationToken cancellationToken = default)
+    {
+        ThrowIfDisposed();
+        return _patrolCoordinator.PatrolAllAsync(cancellationToken);
+    }
 
-        for (var index = 0; index < snapshot.Length; index++)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            var slot = snapshot[index];
-            if (slot.TrySettle(evaluatedAt, out var passedResult))
-            {
-                return _transitionExecutor.ContinueSettleAfterPassAsync(
-                    snapshot,
-                    index + 1,
-                    evaluatedAt,
-                    slot,
-                    passedResult,
-                    cancellationToken);
-            }
-        }
-
-        return ValueTask.FromResult(0);
+    // 利用预分配缓冲将运行中进度刷入检查点端口
+    public ValueTask<int> FlushCheckpointsAsync(CancellationToken cancellationToken = default)
+    {
+        ThrowIfDisposed();
+        return _checkpointCoordinator.FlushAsync(cancellationToken);
     }
 
     // 将工位测试项名称解析为热路径整数索引
     public bool TryResolveItemIndex(int slotId, string itemId, out int itemIndex)
     {
         ThrowIfDisposed();
-        if (_slots.TryGetConfigured(slotId, out var slot))
+        if (_slots.TryGetSlot(slotId, out var slot))
         {
             return slot.TryResolveItemIndex(itemId, out itemIndex);
         }
@@ -154,68 +145,31 @@ public sealed class AgingOrchestrator :
         return false;
     }
 
-    // 录入单点采样，超限触发不良断电与事件
-    public ValueTask<AgingState> IngestSampleAsync(
+    // 热路径无异常录入单点采样并返回通道状态码
+    public ValueTask<SampleIngestStatus> IngestSampleAsync(
         AgingSamplePoint sample,
         CancellationToken cancellationToken = default)
     {
         ThrowIfDisposed();
-        cancellationToken.ThrowIfCancellationRequested();
-
-        var slot = _slots.GetRequiredConfigured(sample.SlotId);
-        var nextState = slot.EvaluateSample(sample, out _, out var transitioned, out var failureResult);
-
-        return transitioned
-            ? _transitionExecutor.CompleteTransitionAsync(slot, failureResult, AgingState.Failed, cancellationToken)
-            : ValueTask.FromResult(nextState);
+        return _ingressEngine.IngestSingleAsync(sample, cancellationToken);
     }
 
-    // 批量录入采样点，正常路径保持零堆分配
-    public ValueTask<int> IngestBatchAsync(
+    // 热路径零分配批量采样，脏数据不中断整批
+    public ValueTask<BatchIngestReport> IngestBatchAsync(
         ReadOnlyMemory<AgingSamplePoint> samples,
         CancellationToken cancellationToken = default)
     {
         ThrowIfDisposed();
-        cancellationToken.ThrowIfCancellationRequested();
-
-        var span = samples.Span;
-        var processed = 0;
-
-        for (var index = 0; index < span.Length; index++)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            ref readonly var sample = ref span[index];
-            var slot = _slots.GetRequiredConfigured(sample.SlotId);
-
-            slot.EvaluateSample(sample, out var evaluated, out var transitioned, out var failureResult);
-            if (evaluated)
-            {
-                processed++;
-            }
-
-            if (transitioned)
-            {
-                return _transitionExecutor.ContinueBatchAfterFailureAsync(
-                    _slots,
-                    samples,
-                    index + 1,
-                    processed,
-                    slot,
-                    failureResult,
-                    cancellationToken);
-            }
-        }
-
-        return ValueTask.FromResult(processed);
+        return _ingressEngine.IngestBatchAsync(samples, cancellationToken);
     }
 
     // 按工位编号读取单个老化实时状态快照
     public bool TryGetSlotSnapshot(int slotId, out AgingSlotSnapshot snapshot)
     {
         ThrowIfDisposed();
-        if (_slots.TryGetConfigured(slotId, out var slot))
+        if (_slots.TryGetSlot(slotId, out var slot))
         {
-            return slot.TryCreateSnapshot(_timeProvider.GetUtcNow(), out snapshot);
+            return slot.TryCreateSnapshot(_timeProvider.GetTimestamp(), _timeProvider, out snapshot);
         }
 
         snapshot = default;
@@ -226,14 +180,21 @@ public sealed class AgingOrchestrator :
     public int CopySlotSnapshots(Span<AgingSlotSnapshot> destination)
     {
         ThrowIfDisposed();
-        return _slots.CopySnapshots(_timeProvider.GetUtcNow(), destination);
+        return _slots.CopySnapshots(_timeProvider.GetTimestamp(), _timeProvider, destination);
     }
 
     // 批量拷贝指定工位各测试项最新判定状态
     public int CopyItemStatuses(int slotId, Span<AgingItemStatus> destination)
     {
         ThrowIfDisposed();
-        return _slots.GetRequiredConfigured(slotId).CopyItemStatuses(destination);
+        return _slots.GetRequiredSlot(slotId).CopyItemStatuses(destination);
+    }
+
+    // 批量提取全部运行中工位的断点续跑检查点
+    public int CopyCheckpoints(Span<AgingSlotCheckpoint> destination)
+    {
+        ThrowIfDisposed();
+        return _checkpointCoordinator.CopyCheckpoints(destination);
     }
 
     // 异步等待全部工位收尾后安全销毁编排器
@@ -246,9 +207,10 @@ public sealed class AgingOrchestrator :
 
         Volatile.Write(ref _acceptingSessions, 0);
         await _slots.DisposeAsync().ConfigureAwait(false);
+        _checkpointCoordinator.Dispose();
     }
 
-    // 销毁编排器并释放全部工位并发同步资源
+    // 同步销毁编排器并释放全部工位并发同步资源
     public void Dispose()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
@@ -258,11 +220,42 @@ public sealed class AgingOrchestrator :
 
         Volatile.Write(ref _acceptingSessions, 0);
         _slots.Dispose();
+        _checkpointCoordinator.Dispose();
     }
 
     // 切换是否允许启动新工位老化会话的门控开关
     internal void SetAcceptingSessions(bool enabled) =>
         Volatile.Write(ref _acceptingSessions, enabled ? 1 : 0);
+
+    // 统一执行新启动或断点续跑工位上电流程
+    private async ValueTask StartOrResumeCoreAsync(
+        int slotId,
+        string productId,
+        AgingSpecification specification,
+        TimeSpan priorAccumulated,
+        DateTimeOffset? resumeStartedAtUtc,
+        CancellationToken cancellationToken)
+    {
+        ThrowIfDisposed();
+        EnsureAcceptingSessions();
+        var slot = _slots.GetRequiredSlot(slotId);
+        var session = new AgingSession(productId, specification, priorAccumulated);
+
+        await slot.LifecycleGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+
+        try
+        {
+            ThrowIfDisposed();
+            EnsureAcceptingSessions();
+            await _actuator
+                .StartSlotAsync(slot, session, resumeStartedAtUtc, _timeProvider, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        finally
+        {
+            slot.LifecycleGate.Release();
+        }
+    }
 
     // 校验当前编排器处于允许上电启动状态
     private void EnsureAcceptingSessions()
@@ -275,8 +268,6 @@ public sealed class AgingOrchestrator :
     }
 
     // 校验编排器实例尚未被销毁
-    private void ThrowIfDisposed()
-    {
+    private void ThrowIfDisposed() =>
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-    }
 }

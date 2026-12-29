@@ -3,38 +3,55 @@ using Nancy.Core.Application.Aging.Ports;
 
 namespace Nancy.Core.Application.Tests.Fakes;
 
-// 可控步进的测试用虚拟时钟提供器
+// 分离单调时钟与日历时钟的双轨测试时钟源
 internal sealed class ManualTimeProvider : TimeProvider
 {
     private DateTimeOffset _utcNow;
+    private long _monotonicTicks;
 
-    // 使用指定初始UTC时间构建虚拟时钟
+    // 使用指定初始日历时间构建双轨测试时钟
     public ManualTimeProvider(DateTimeOffset initialUtcNow)
     {
         _utcNow = initialUtcNow;
+        _monotonicTicks = TimeSpan.FromHours(1).Ticks;
     }
 
-    // 读取当前受控的UTC时间戳
+    public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
+    // 读取当前系统日历UTC时间戳
     public override DateTimeOffset GetUtcNow() => _utcNow;
 
-    // 将当前时钟向前推进指定时长
-    public DateTimeOffset Advance(TimeSpan delta)
+    // 读取不受系统校时影响的单调硬件计数值
+    public override long GetTimestamp() => _monotonicTicks;
+
+    // 同步向前推进单调硬件时钟与日历时钟
+    public long Advance(TimeSpan delta)
     {
+        ArgumentOutOfRangeException.ThrowIfLessThan(delta, TimeSpan.Zero);
+        _monotonicTicks += delta.Ticks;
         _utcNow = _utcNow.Add(delta);
-        return _utcNow;
+        return _monotonicTicks;
+    }
+
+    // 模拟NTP校时或人为修改系统日历时间跳变
+    public void JumpWallClock(TimeSpan wallClockOffset)
+    {
+        _utcNow = _utcNow.Add(wallClockOffset);
     }
 }
 
-// 记录上下电动作与模拟故障的虚拟硬件端口
+// 支持模拟分闸重试与总急停的虚拟电源端口
 internal sealed class FakeSlotPowerPort : IAgingSlotPowerPort
 {
     private readonly HashSet<int> _poweredSlots = [];
 
     public List<string> Operations { get; } = [];
 
+    public List<int> EmergencyTrippedSlots { get; } = [];
+
     public Exception? NextPowerOnException { get; set; }
 
-    public Exception? NextPowerOffException { get; set; }
+    public int RemainingPowerOffFailures { get; set; }
 
     // 模拟闭合工位电源并记录操作轨迹
     public ValueTask PowerOnAsync(int slotId, CancellationToken cancellationToken = default)
@@ -53,20 +70,29 @@ internal sealed class FakeSlotPowerPort : IAgingSlotPowerPort
         return ValueTask.CompletedTask;
     }
 
-    // 模拟切断工位电源并记录操作轨迹
+    // 模拟切断工位电源，支持注入连续分闸失败次数
     public ValueTask PowerOffAsync(int slotId, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        _poweredSlots.Remove(slotId);
-        Operations.Add($"off:{slotId}");
 
-        if (NextPowerOffException is not null)
+        if (RemainingPowerOffFailures > 0)
         {
-            var error = NextPowerOffException;
-            NextPowerOffException = null;
-            throw error;
+            RemainingPowerOffFailures--;
+            Operations.Add($"off-fail:{slotId}");
+            throw new IOException($"Slot {slotId} contactor stuck or RS485 CRC timeout.");
         }
 
+        _poweredSlots.Remove(slotId);
+        Operations.Add($"off:{slotId}");
+        return ValueTask.CompletedTask;
+    }
+
+    // 模拟触发整柜总接触器脱扣急停动作
+    public ValueTask EmergencyTripAsync(int faultedSlotId, CancellationToken cancellationToken = default)
+    {
+        _poweredSlots.Clear();
+        EmergencyTrippedSlots.Add(faultedSlotId);
+        Operations.Add($"estop:{faultedSlotId}");
         return ValueTask.CompletedTask;
     }
 
@@ -86,6 +112,34 @@ internal sealed class FakeResultSinkPort : IAgingResultSinkPort
     {
         cancellationToken.ThrowIfCancellationRequested();
         Results.Add(result);
+        return ValueTask.CompletedTask;
+    }
+}
+
+// 存储掉电恢复检查点的内存虚拟持久化端口
+internal sealed class FakeCheckpointPort : IAgingCheckpointPort
+{
+    public Dictionary<int, AgingSlotCheckpoint> Saved { get; } = [];
+
+    // 批量写入或覆盖各工位最新老化进度检查点
+    public ValueTask SaveCheckpointsAsync(
+        ReadOnlyMemory<AgingSlotCheckpoint> checkpoints,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        foreach (var item in checkpoints.Span)
+        {
+            Saved[item.SlotId] = item;
+        }
+
+        return ValueTask.CompletedTask;
+    }
+
+    // 移除指定已完结工位的检查点记录
+    public ValueTask ClearCheckpointAsync(int slotId, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        Saved.Remove(slotId);
         return ValueTask.CompletedTask;
     }
 }

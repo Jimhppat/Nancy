@@ -68,6 +68,22 @@ internal sealed class PluginRegistration
         }
     }
 
+    // 原子尝试切换至目标状态并返回是否成功跃迁
+    public bool TryTransitionTo(PluginState nextState, out PluginState previousState)
+    {
+        lock (_stateSync)
+        {
+            previousState = _state;
+            if (!_state.CanTransitionTo(nextState))
+            {
+                return false;
+            }
+
+            _state = nextState;
+            return true;
+        }
+    }
+
     // 已销毁旧实例后用工厂重建新实例并重置状态
     public void RebuildFromFactory()
     {

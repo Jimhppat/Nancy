@@ -1,81 +1,85 @@
-using System.Collections.Concurrent;
+using System.Diagnostics.CodeAnalysis;
 using Nancy.Core.Application.Aging.Models;
 
 namespace Nancy.Core.Application.Aging.Services;
 
-// 线程安全工位上下文索引与有序快照注册表
+// 按机台通道容量开机一次性预分配的工位表
 internal sealed class AgingSlotRegistry : IDisposable, IAsyncDisposable
 {
-    private readonly ConcurrentDictionary<int, AgingSlotContext> _slotMap = new();
-    private readonly Lock _tableSync = new();
-    private AgingSlotContext[] _orderedSlots = [];
+    private readonly AgingSlotContext[] _slots;
 
-    public int Count => Volatile.Read(ref _orderedSlots).Length;
-
-    public AgingSlotContext[] OrderedSnapshot => Volatile.Read(ref _orderedSlots);
-
-    // 获取或延迟创建指定编号的工位上下文
-    public AgingSlotContext GetOrCreate(int slotId) =>
-        _slotMap.GetOrAdd(slotId, static id => new AgingSlotContext(id));
-
-    // 尝试获取已挂载老化会话的工位上下文
-    public bool TryGetConfigured(int slotId, out AgingSlotContext slot)
+    // 按指定机台物理工位总数预分配定长连续数组
+    public AgingSlotRegistry(int slotCapacity)
     {
-        if (_slotMap.TryGetValue(slotId, out var found) && found.HasSession)
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(slotCapacity);
+
+        _slots = new AgingSlotContext[slotCapacity];
+        for (var slotId = 0; slotId < slotCapacity; slotId++)
         {
-            slot = found;
+            _slots[slotId] = new AgingSlotContext(slotId);
+        }
+    }
+
+    public int Capacity => _slots.Length;
+
+    public AgingSlotContext[] RawSlots => _slots;
+
+    // 统计当前已挂载会话或处于锁死态的工位数
+    public int CountConfiguredSlots()
+    {
+        var count = 0;
+        for (var index = 0; index < _slots.Length; index++)
+        {
+            if (_slots[index].IsConfigured)
+            {
+                count++;
+            }
+        }
+
+        return count;
+    }
+
+    // 按数组下标零分配寻址物理工位，越界返回假
+    public bool TryGetSlot(int slotId, [NotNullWhen(true)] out AgingSlotContext? slot)
+    {
+        if ((uint)slotId < (uint)_slots.Length)
+        {
+            slot = _slots[slotId];
             return true;
         }
 
-        slot = null!;
+        slot = null;
         return false;
     }
 
-    // 获取必需的已配置工位上下文，缺失抛异常
-    public AgingSlotContext GetRequiredConfigured(int slotId)
+    // 获取有效物理通道上下文，越界时抛出参数异常
+    public AgingSlotContext GetRequiredSlot(int slotId)
     {
-        if (TryGetConfigured(slotId, out var slot))
+        if (TryGetSlot(slotId, out var slot))
         {
             return slot;
         }
 
-        throw new KeyNotFoundException($"Aging slot '{slotId}' has no configured session.");
+        throw new ArgumentOutOfRangeException(
+            nameof(slotId),
+            $"SlotId '{slotId}' is outside machine capacity [0, {_slots.Length - 1}].");
     }
 
-    // 将首次激活的工位按编号升序并入快照数组
-    public void PublishVisibleSlot(AgingSlotContext newSlot)
-    {
-        lock (_tableSync)
-        {
-            var current = _orderedSlots;
-            for (var index = 0; index < current.Length; index++)
-            {
-                if (ReferenceEquals(current[index], newSlot))
-                {
-                    return;
-                }
-            }
-
-            AgingSlotContext[] updated = [.. current, newSlot];
-            Array.Sort(updated, static (left, right) => left.SlotId.CompareTo(right.SlotId));
-            Volatile.Write(ref _orderedSlots, updated);
-        }
-    }
-
-    // 按工位升序将快照拷贝至调用方预分配缓冲区
-    public int CopySnapshots(DateTimeOffset observedAt, Span<AgingSlotSnapshot> destination)
+    // 按工位升序将有效快照拷贝至预分配缓冲区
+    public int CopySnapshots(
+        long nowTimestamp,
+        TimeProvider timeProvider,
+        Span<AgingSlotSnapshot> destination)
     {
         if (destination.IsEmpty)
         {
             return 0;
         }
 
-        var slots = Volatile.Read(ref _orderedSlots);
         var written = 0;
-
-        for (var index = 0; index < slots.Length && written < destination.Length; index++)
+        for (var index = 0; index < _slots.Length && written < destination.Length; index++)
         {
-            if (slots[index].TryCreateSnapshot(observedAt, out var snapshot))
+            if (_slots[index].TryCreateSnapshot(nowTimestamp, timeProvider, out var snapshot))
             {
                 destination[written++] = snapshot;
             }
@@ -84,27 +88,45 @@ internal sealed class AgingSlotRegistry : IDisposable, IAsyncDisposable
         return written;
     }
 
-    // 异步等待各工位收尾后释放全部上下文资源
-    public async ValueTask DisposeAsync()
+    // 按工位升序将运行中检查点拷贝至目标缓冲区
+    public int CopyCheckpoints(
+        long nowTimestamp,
+        DateTimeOffset nowUtc,
+        TimeProvider timeProvider,
+        Span<AgingSlotCheckpoint> destination)
     {
-        foreach (var slot in _slotMap.Values)
+        if (destination.IsEmpty)
         {
-            await slot.DisposeAsync().ConfigureAwait(false);
+            return 0;
         }
 
-        _slotMap.Clear();
-        Volatile.Write(ref _orderedSlots, []);
+        var written = 0;
+        for (var index = 0; index < _slots.Length && written < destination.Length; index++)
+        {
+            if (_slots[index].TryCreateCheckpoint(nowTimestamp, nowUtc, timeProvider, out var checkpoint))
+            {
+                destination[written++] = checkpoint;
+            }
+        }
+
+        return written;
     }
 
-    // 释放全部工位上下文并清空快照索引表
+    // 异步等待各工位在途硬件动作完成后释放资源
+    public async ValueTask DisposeAsync()
+    {
+        for (var index = 0; index < _slots.Length; index++)
+        {
+            await _slots[index].DisposeAsync().ConfigureAwait(false);
+        }
+    }
+
+    // 同步释放全部预分配工位持有的信号量资源
     public void Dispose()
     {
-        foreach (var slot in _slotMap.Values)
+        for (var index = 0; index < _slots.Length; index++)
         {
-            slot.Dispose();
+            _slots[index].Dispose();
         }
-
-        _slotMap.Clear();
-        Volatile.Write(ref _orderedSlots, []);
     }
 }

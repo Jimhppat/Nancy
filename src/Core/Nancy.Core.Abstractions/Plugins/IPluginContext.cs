@@ -1,4 +1,4 @@
-﻿using Nancy.Core.Abstractions.Events;
+using Nancy.Core.Abstractions.Events;
 using Nancy.Core.Abstractions.Services;
 
 namespace Nancy.Core.Abstractions.Plugins;
@@ -11,4 +11,7 @@ public interface IPluginContext
 
     // 模块间异步事件收发入口
     IKernelEventBus EventBus { get; }
+
+    // 运行期后台故障主动上报并隔离当前插件
+    ValueTask ReportFaultAsync(Exception exception, CancellationToken cancellationToken = default);
 }

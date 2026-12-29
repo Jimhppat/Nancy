@@ -15,18 +15,20 @@ public sealed class AgingApplicationPluginTests
 
     private sealed class FakeHardwareAdapterPlugin(
         FakeSlotPowerPort powerPort,
-        FakeResultSinkPort resultSink) : IPlugin
+        FakeResultSinkPort resultSink,
+        FakeCheckpointPort checkpointPort) : IPlugin
     {
         public PluginDescriptor Descriptor { get; } = new(
             "nancy.aging.hardware.fake",
             "Fake Aging Hardware Adapter",
             new Version(1, 0, 0));
 
-        // 注册电源控制与结果归档输出端口实现
+        // 注册电源控制、结果归档与检查点输出端口
         public Task InitializeAsync(IPluginContext context, CancellationToken cancellationToken = default)
         {
             context.Services.Register<IAgingSlotPowerPort>(powerPort);
             context.Services.Register<IAgingResultSinkPort>(resultSink);
+            context.Services.Register<IAgingCheckpointPort>(checkpointPort);
             return Task.CompletedTask;
         }
 
@@ -46,19 +48,22 @@ public sealed class AgingApplicationPluginTests
     {
         var powerPort = new FakeSlotPowerPort();
         var resultSink = new FakeResultSinkPort();
+        var checkpointPort = new FakeCheckpointPort();
         var clock = new ManualTimeProvider(BaseTime);
 
         await using var engine = new KernelEngine();
         engine.RegisterPlugin(() => new AgingApplicationPlugin(
             dependencies: ["nancy.aging.hardware.fake"],
-            timeProvider: clock));
-        engine.RegisterPlugin(() => new FakeHardwareAdapterPlugin(powerPort, resultSink));
+            timeProvider: clock,
+            slotCapacity: 16));
+        engine.RegisterPlugin(() => new FakeHardwareAdapterPlugin(powerPort, resultSink, checkpointPort));
 
         await engine.StartAsync();
 
         var control = engine.Services.ResolveRequired<IAgingControlPort>();
         var ingress = engine.Services.ResolveRequired<IAgingSampleIngressPort>();
         var query = engine.Services.ResolveRequired<IAgingSnapshotQueryPort>();
+        Assert.Equal(16, query.SlotCapacity);
 
         var spec = new AgingSpecification(
             TimeSpan.FromSeconds(60),
@@ -71,7 +76,7 @@ public sealed class AgingApplicationPluginTests
         await ingress.IngestSampleAsync(new AgingSamplePoint(0, 0, 5.0, t1));
 
         clock.Advance(TimeSpan.FromSeconds(50));
-        Assert.True(await control.TrySettleSlotAsync(0));
+        Assert.Equal(AgingState.Passed, await control.PatrolSlotAsync(0));
         Assert.False(powerPort.IsPowered(0));
         Assert.True(powerPort.IsPowered(1));
 

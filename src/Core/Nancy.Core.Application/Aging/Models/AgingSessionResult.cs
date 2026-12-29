@@ -7,10 +7,8 @@ public readonly record struct AgingSessionResult(
     int SlotId,
     string ProductId,
     AgingState FinalState,
-    DateTimeOffset StartedAt,
-    DateTimeOffset CompletedAt,
+    TimeSpan ActualDuration,
     TimeSpan TargetDuration,
-    AgingFailureInfo? Failure = null)
-{
-    public TimeSpan ActualDuration => CompletedAt - StartedAt;
-}
+    DateTimeOffset StartedAtUtc,
+    DateTimeOffset CompletedAtUtc,
+    AgingFailureInfo? Failure = null);

@@ -1,20 +1,31 @@
 namespace Nancy.Core.Domain.Aging;
 
-// 被测产品单次老化过程状态与判定聚合根
+// 被测产品单次老化过程状态与保护判定聚合根
 public sealed class AgingSession
 {
     private readonly ItemEvaluationTracker[] _trackers;
     private int _verifiedItemCount;
     private int _activeFailureCount;
 
-    // 绑定被测产品标识与老化测试规格
-    public AgingSession(string productId, AgingSpecification specification)
+    // 绑定被测产品、规格与断点续跑累计时长
+    public AgingSession(
+        string productId,
+        AgingSpecification specification,
+        TimeSpan priorAccumulatedDuration = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(productId);
         ArgumentNullException.ThrowIfNull(specification);
 
+        if (priorAccumulatedDuration < TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(priorAccumulatedDuration),
+                "PriorAccumulatedDuration cannot be negative.");
+        }
+
         ProductId = productId.Trim();
         Specification = specification;
+        PriorAccumulatedDuration = priorAccumulatedDuration;
         State = AgingState.Pending;
 
         var rules = specification.Rules;
@@ -29,13 +40,13 @@ public sealed class AgingSession
 
     public AgingSpecification Specification { get; }
 
+    public TimeSpan PriorAccumulatedDuration { get; }
+
     public AgingState State { get; private set; }
 
-    public DateTimeOffset? StartedAt { get; private set; }
+    public TimeSpan? LastSampledElapsed { get; private set; }
 
-    public DateTimeOffset? LastSampledAt { get; private set; }
-
-    public DateTimeOffset? CompletedAt { get; private set; }
+    public TimeSpan? CompletedTotalElapsed { get; private set; }
 
     public AgingFailureInfo? Failure { get; private set; }
 
@@ -43,14 +54,61 @@ public sealed class AgingSession
 
     public bool AreAllItemsVerified => _verifiedItemCount == _trackers.Length;
 
-    // 启动产品老化计时并转入运行态
-    public void Start(DateTimeOffset startedAt)
+    // 计算包含断点历史累计值的总有效老化时长
+    public TimeSpan GetTotalElapsed(TimeSpan currentRunElapsed) =>
+        currentRunElapsed > TimeSpan.Zero
+            ? PriorAccumulatedDuration + currentRunElapsed
+            : PriorAccumulatedDuration;
+
+    // 启动当前轮次产品老化并转入运行态
+    public void Start()
     {
         TransitionTo(AgingState.Running);
-        StartedAt = startedAt;
     }
 
-    // 按测试项标识录入单次采样并执行防抖判定
+    // 热路径无异常录入采样并返回拒绝原因码
+    public bool TryRecordSample(
+        int itemIndex,
+        double value,
+        TimeSpan runElapsed,
+        out SampleRejectReason rejectReason)
+    {
+        if (State != AgingState.Running)
+        {
+            rejectReason = SampleRejectReason.NotRunning;
+            return false;
+        }
+
+        if ((uint)itemIndex >= (uint)_trackers.Length)
+        {
+            rejectReason = SampleRejectReason.InvalidItemIndex;
+            return false;
+        }
+
+        var tracker = _trackers[itemIndex];
+        if (!tracker.CanAcceptElapsed(runElapsed))
+        {
+            rejectReason = SampleRejectReason.TimestampRegression;
+            return false;
+        }
+
+        rejectReason = SampleRejectReason.None;
+        var hadPassed = tracker.HasPassedSample;
+        var hadFailure = tracker.HasActiveFailure;
+
+        var failure = tracker.EvaluateSample(value, runElapsed);
+        UpdateLatestElapsed(runElapsed);
+        UpdateCounters(hadPassed, tracker.HasPassedSample, hadFailure, tracker.HasActiveFailure);
+
+        if (failure is not null)
+        {
+            LockFailureOrFault(failure, runElapsed);
+        }
+
+        return true;
+    }
+
+    // 按测试项标识录入单次采样并执行保护判定
     public AgingState RecordSample(in TestSample sample)
     {
         EnsureRunning();
@@ -67,45 +125,76 @@ public sealed class AgingSession
                 nameof(sample));
         }
 
-        return RecordSample(itemIndex, sample.Value, sample.SampledAt);
+        return RecordSample(itemIndex, sample.Value, sample.Elapsed);
     }
 
-    // 按测试项索引零分配录入采样并执行防抖判定
-    public AgingState RecordSample(int itemIndex, double value, DateTimeOffset sampledAt)
+    // 按测试项索引录入采样，非法输入抛出异常
+    public AgingState RecordSample(int itemIndex, double value, TimeSpan runElapsed)
     {
-        EnsureRunning();
-
-        if ((uint)itemIndex >= (uint)_trackers.Length)
-        {
-            throw new ArgumentOutOfRangeException(
-                nameof(itemIndex),
-                $"Test item index '{itemIndex}' is out of specification bounds.");
-        }
-
-        if (sampledAt < StartedAt!.Value)
-        {
-            throw new ArgumentOutOfRangeException(
-                nameof(sampledAt),
-                "Sample timestamp cannot precede session start time.");
-        }
-
-        var tracker = _trackers[itemIndex];
-        var hadPassed = tracker.HasPassedSample;
-        var hadFailure = tracker.HasActiveFailure;
-
-        var failure = tracker.Evaluate(value, sampledAt);
-        UpdateLatestSampleTimestamp(sampledAt);
-        UpdateCounters(hadPassed, tracker.HasPassedSample, hadFailure, tracker.HasActiveFailure);
-
-        if (failure is null)
+        if (TryRecordSample(itemIndex, value, runElapsed, out var reason))
         {
             return State;
         }
 
-        Failure = failure;
-        CompletedAt = sampledAt;
-        TransitionTo(AgingState.Failed);
+        throw reason switch
+        {
+            SampleRejectReason.NotRunning => new InvalidOperationException(
+                $"Operation requires Running state, but current state is '{State}'."),
+            SampleRejectReason.InvalidItemIndex => new ArgumentOutOfRangeException(
+                nameof(itemIndex),
+                $"Test item index '{itemIndex}' is out of specification bounds."),
+            _ => new ArgumentOutOfRangeException(
+                nameof(runElapsed),
+                "Sample monotonic elapsed duration cannot move backwards.")
+        };
+    }
+
+    // 主动巡检防抖超时、看门狗及满时长合格结算
+    public AgingState EvaluatePatrol(TimeSpan runElapsed)
+    {
+        EnsureRunning();
+        EnsureElapsedNotBehind(runElapsed, nameof(runElapsed));
+
+        for (var index = 0; index < _trackers.Length; index++)
+        {
+            var failure = _trackers[index].EvaluateWatchdog(
+                runElapsed,
+                Specification.MaxSampleSilenceDuration);
+            if (failure is not null)
+            {
+                LockFailureOrFault(failure, runElapsed);
+                return State;
+            }
+        }
+
+        if (GetTotalElapsed(runElapsed) < Specification.TargetDuration)
+        {
+            return State;
+        }
+
+        // 漏采必测项或存在活跃不良时禁判合格
+        if (!AreAllItemsVerified || HasActiveFailure)
+        {
+            return State;
+        }
+
+        CompletedTotalElapsed = GetTotalElapsed(runElapsed);
+        TransitionTo(AgingState.Passed);
         return State;
+    }
+
+    // 人工或外部中止当前老化测试会话
+    public void Abort(TimeSpan runElapsed = default)
+    {
+        EnsureTransitionAllowed(AgingState.Aborted);
+
+        if (State == AgingState.Running)
+        {
+            EnsureElapsedNotBehind(runElapsed, nameof(runElapsed));
+        }
+
+        CompletedTotalElapsed = GetTotalElapsed(runElapsed);
+        TransitionTo(AgingState.Aborted);
     }
 
     // 按测试项索引读取当前单项判定状态快照
@@ -131,49 +220,20 @@ public sealed class AgingSession
         return count;
     }
 
-    // 校验时长与全项达标条件以结算合格状态
-    public bool TryComplete(DateTimeOffset evaluatedAt)
+    // 根据故障类别锁定产品不良或设备故障终态
+    private void LockFailureOrFault(AgingFailureInfo failure, TimeSpan runElapsed)
     {
-        EnsureRunning();
-        EnsureTimestampNotBehind(evaluatedAt, nameof(evaluatedAt));
-
-        var elapsed = evaluatedAt - StartedAt!.Value;
-        if (elapsed < Specification.TargetDuration)
-        {
-            return false;
-        }
-
-        // 漏采必测项或存在活跃不良时禁判合格
-        if (!AreAllItemsVerified || HasActiveFailure)
-        {
-            return false;
-        }
-
-        CompletedAt = evaluatedAt;
-        TransitionTo(AgingState.Passed);
-        return true;
+        Failure = failure;
+        CompletedTotalElapsed = GetTotalElapsed(runElapsed);
+        TransitionTo(failure.IsDeviceFault ? AgingState.DeviceFault : AgingState.Failed);
     }
 
-    // 人工或外部中止当前老化测试会话
-    public void Abort(DateTimeOffset abortedAt)
+    // 更新本轮会话最新单调采样水位线
+    private void UpdateLatestElapsed(TimeSpan runElapsed)
     {
-        EnsureTransitionAllowed(AgingState.Aborted);
-
-        if (StartedAt.HasValue)
+        if (!LastSampledElapsed.HasValue || runElapsed > LastSampledElapsed.Value)
         {
-            EnsureTimestampNotBehind(abortedAt, nameof(abortedAt));
-        }
-
-        TransitionTo(AgingState.Aborted);
-        CompletedAt = abortedAt;
-    }
-
-    // 更新会话全局最新采样时间戳水位线
-    private void UpdateLatestSampleTimestamp(DateTimeOffset sampledAt)
-    {
-        if (!LastSampledAt.HasValue || sampledAt > LastSampledAt.Value)
-        {
-            LastSampledAt = sampledAt;
+            LastSampledElapsed = runElapsed;
         }
     }
 
@@ -205,21 +265,19 @@ public sealed class AgingSession
         }
     }
 
-    // 校验结算或中止时间不早于开始与最新采样
-    private void EnsureTimestampNotBehind(DateTimeOffset timestamp, string paramName)
+    // 校验单调耗时不早于零点与最新采样记录
+    private void EnsureElapsedNotBehind(TimeSpan runElapsed, string paramName)
     {
-        if (timestamp < StartedAt!.Value)
+        if (runElapsed < TimeSpan.Zero)
         {
-            throw new ArgumentOutOfRangeException(
-                paramName,
-                "Timestamp cannot precede session start time.");
+            throw new ArgumentOutOfRangeException(paramName, "Elapsed duration cannot be negative.");
         }
 
-        if (LastSampledAt.HasValue && timestamp < LastSampledAt.Value)
+        if (LastSampledElapsed.HasValue && runElapsed < LastSampledElapsed.Value)
         {
             throw new ArgumentOutOfRangeException(
                 paramName,
-                "Timestamp cannot precede recorded sample timestamps.");
+                "Elapsed duration cannot precede recorded sample elapsed timestamps.");
         }
     }
 

@@ -2,14 +2,17 @@ using System.Diagnostics.CodeAnalysis;
 
 namespace Nancy.Core.Domain.Aging;
 
-// 单次老化测试的目标时长与必测项规则规格
+// 单次老化目标时长、看门狗与必测项规则规格
 public sealed class AgingSpecification
 {
     private readonly Dictionary<string, int> _indexMap;
     private readonly TestItemRule[] _rules;
 
-    // 构建老化规格并校验时长与必测项唯一性
-    public AgingSpecification(TimeSpan targetDuration, IEnumerable<TestItemRule> rules)
+    // 构建老化规格并校验时长、看门狗与规则唯一性
+    public AgingSpecification(
+        TimeSpan targetDuration,
+        IEnumerable<TestItemRule> rules,
+        TimeSpan? maxSampleSilenceDuration = null)
     {
         if (targetDuration <= TimeSpan.Zero)
         {
@@ -18,16 +21,26 @@ public sealed class AgingSpecification
                 "TargetDuration must be greater than zero.");
         }
 
+        if (maxSampleSilenceDuration.HasValue && maxSampleSilenceDuration.Value <= TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(maxSampleSilenceDuration),
+                "MaxSampleSilenceDuration must be greater than zero when enabled.");
+        }
+
         ArgumentNullException.ThrowIfNull(rules);
 
         var (indexMap, orderedRules) = IndexRules(rules);
         TargetDuration = targetDuration;
+        MaxSampleSilenceDuration = maxSampleSilenceDuration;
         _indexMap = indexMap;
         _rules = orderedRules;
         Rules = Array.AsReadOnly(_rules);
     }
 
     public TimeSpan TargetDuration { get; }
+
+    public TimeSpan? MaxSampleSilenceDuration { get; }
 
     public IReadOnlyList<TestItemRule> Rules { get; }
 

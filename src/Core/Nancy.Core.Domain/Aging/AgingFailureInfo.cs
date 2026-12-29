@@ -1,37 +1,52 @@
 namespace Nancy.Core.Domain.Aging;
 
-// 产品老化触发连续不良时的故障证据快照
+// 老化触发不良或设备故障时的单调时钟快照
 public sealed class AgingFailureInfo
 {
-    // 构建不良故障快照并校验时间先后顺序
+    // 构建故障快照并校验单调耗时先后顺序
     public AgingFailureInfo(
         string itemId,
+        AgingFaultKind faultKind,
         double triggeringValue,
-        DateTimeOffset failureStartedAt,
-        DateTimeOffset failedAt)
+        TimeSpan failureStartedElapsed,
+        TimeSpan failedElapsed)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(itemId);
 
-        if (failedAt < failureStartedAt)
+        if (failureStartedElapsed < TimeSpan.Zero)
         {
             throw new ArgumentOutOfRangeException(
-                nameof(failedAt),
-                "FailedAt cannot be earlier than FailureStartedAt.");
+                nameof(failureStartedElapsed),
+                "FailureStartedElapsed cannot be negative.");
+        }
+
+        if (failedElapsed < failureStartedElapsed)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(failedElapsed),
+                "FailedElapsed cannot precede FailureStartedElapsed.");
         }
 
         ItemId = itemId.Trim();
+        FaultKind = faultKind;
         TriggeringValue = triggeringValue;
-        FailureStartedAt = failureStartedAt;
-        FailedAt = failedAt;
+        FailureStartedElapsed = failureStartedElapsed;
+        FailedElapsed = failedElapsed;
     }
 
     public string ItemId { get; }
 
+    public AgingFaultKind FaultKind { get; }
+
     public double TriggeringValue { get; }
 
-    public DateTimeOffset FailureStartedAt { get; }
+    public TimeSpan FailureStartedElapsed { get; }
 
-    public DateTimeOffset FailedAt { get; }
+    public TimeSpan FailedElapsed { get; }
 
-    public TimeSpan ContinuousFailureDuration => FailedAt - FailureStartedAt;
+    public TimeSpan ContinuousFailureDuration => FailedElapsed - FailureStartedElapsed;
+
+    public bool IsDeviceFault =>
+        FaultKind is AgingFaultKind.SensorInvalidReading
+            or AgingFaultKind.SampleSilenceTimeout;
 }

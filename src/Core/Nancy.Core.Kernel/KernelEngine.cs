@@ -10,21 +10,36 @@ namespace Nancy.Core.Kernel;
 // 微内核插件注册、故障重建与生命周期编排引擎
 public sealed class KernelEngine : IAsyncDisposable
 {
+    public static readonly TimeSpan DefaultPluginShutdownTimeout = TimeSpan.FromSeconds(10);
+
     private readonly Lock _registrySync = new();
     private readonly SemaphoreSlim _lifecycleGate = new(1, 1);
     private readonly List<PluginRegistration> _registrations = [];
     private readonly Dictionary<string, PluginRegistration> _registrationMap = new(StringComparer.OrdinalIgnoreCase);
     private readonly IDisposable? _ownedEventBus;
     private readonly PluginStateCoordinator _coordinator;
+    private readonly TimeSpan _pluginShutdownTimeout;
 
     private IReadOnlyList<PluginRegistration>? _orderedRegistrations;
     private bool _hasBooted;
     private bool _isRunning;
     private int _disposed;
 
-    // 初始化内核引擎及服务注册表与事件组件
-    public KernelEngine(IServiceRegistry? services = null, IKernelEventBus? eventBus = null)
+    // 初始化内核引擎及单插件停机硬超时阈值
+    public KernelEngine(
+        IServiceRegistry? services = null,
+        IKernelEventBus? eventBus = null,
+        TimeSpan? pluginShutdownTimeout = null)
     {
+        var timeout = pluginShutdownTimeout ?? DefaultPluginShutdownTimeout;
+        if (timeout <= TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(pluginShutdownTimeout),
+                "Plugin shutdown timeout must be greater than zero.");
+        }
+
+        _pluginShutdownTimeout = timeout;
         Services = services ?? new ServiceRegistry();
 
         if (eventBus is null)
@@ -93,7 +108,7 @@ public sealed class KernelEngine : IAsyncDisposable
 
             var errors = new List<Exception>();
             await PluginLifecycleRunner
-                .DisposeSingleAsync(registration, _coordinator, errors)
+                .DisposeSingleAsync(registration, _coordinator, _pluginShutdownTimeout, errors)
                 .ConfigureAwait(false);
 
             registration.RebuildFromFactory();
@@ -140,8 +155,12 @@ public sealed class KernelEngine : IAsyncDisposable
             var ordered = EnsureOrderedRegistrations();
             EnsureNoFaultedPlugins(ordered);
 
-            await PluginLifecycleRunner.InitializeAllAsync(ordered, _coordinator, cancellationToken).ConfigureAwait(false);
-            await PluginLifecycleRunner.StartAllWithRollbackAsync(ordered, _coordinator, cancellationToken).ConfigureAwait(false);
+            await PluginLifecycleRunner
+                .InitializeAllAsync(ordered, _coordinator, cancellationToken)
+                .ConfigureAwait(false);
+            await PluginLifecycleRunner
+                .StartAllWithRollbackAsync(ordered, _coordinator, _pluginShutdownTimeout, cancellationToken)
+                .ConfigureAwait(false);
             _isRunning = true;
         }
         finally
@@ -150,7 +169,7 @@ public sealed class KernelEngine : IAsyncDisposable
         }
     }
 
-    // 按依赖逆序安全停止全部运行中插件
+    // 按依赖逆序带超时保护安全停止运行中插件
     public async Task StopAsync(CancellationToken cancellationToken = default)
     {
         ThrowIfDisposed();
@@ -167,7 +186,7 @@ public sealed class KernelEngine : IAsyncDisposable
             }
 
             var errors = await PluginLifecycleRunner
-                .StopRunningReverseAsync(_orderedRegistrations, _coordinator, cancellationToken)
+                .StopRunningReverseAsync(_orderedRegistrations, _coordinator, _pluginShutdownTimeout, cancellationToken)
                 .ConfigureAwait(false);
             _isRunning = false;
             PluginLifecycleRunner.ThrowIfErrors(errors);
@@ -178,7 +197,7 @@ public sealed class KernelEngine : IAsyncDisposable
         }
     }
 
-    // 逆序停机并释放全部插件与内核资源
+    // 逆序带超时停机并释放全部插件与内核资源
     public async ValueTask DisposeAsync()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
@@ -192,12 +211,12 @@ public sealed class KernelEngine : IAsyncDisposable
         {
             var targets = GetDisposalOrderSnapshot();
             var stopErrors = await PluginLifecycleRunner
-                .StopRunningReverseAsync(targets, _coordinator, CancellationToken.None)
+                .StopRunningReverseAsync(targets, _coordinator, _pluginShutdownTimeout, CancellationToken.None)
                 .ConfigureAwait(false);
             _isRunning = false;
 
             var disposeErrors = await PluginLifecycleRunner
-                .DisposeAllReverseAsync(targets, _coordinator)
+                .DisposeAllReverseAsync(targets, _coordinator, _pluginShutdownTimeout)
                 .ConfigureAwait(false);
             List<Exception> combined = [.. stopErrors, .. disposeErrors];
             PluginLifecycleRunner.ThrowIfErrors(combined);

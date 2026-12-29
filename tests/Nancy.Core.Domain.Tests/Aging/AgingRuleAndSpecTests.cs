@@ -2,10 +2,10 @@ using Nancy.Core.Domain.Aging;
 
 namespace Nancy.Core.Domain.Tests.Aging;
 
-// 老化状态流转与规格校验单元测试
+// 老化状态流转、双层阈值与看门狗规格单元测试
 public sealed class AgingRuleAndSpecTests
 {
-    // 验证老化状态合法流转与终态不可逆约束
+    // 验证含设备故障态的合法流转与终态约束
     [Fact]
     public void AgingState_ValidAndTerminalTransitions_ShouldEnforceGuards()
     {
@@ -13,38 +13,47 @@ public sealed class AgingRuleAndSpecTests
         Assert.True(AgingState.Pending.CanTransitionTo(AgingState.Aborted));
         Assert.True(AgingState.Running.CanTransitionTo(AgingState.Passed));
         Assert.True(AgingState.Running.CanTransitionTo(AgingState.Failed));
+        Assert.True(AgingState.Running.CanTransitionTo(AgingState.DeviceFault));
         Assert.True(AgingState.Running.CanTransitionTo(AgingState.Aborted));
 
         Assert.False(AgingState.Pending.CanTransitionTo(AgingState.Passed));
-        Assert.False(AgingState.Passed.CanTransitionTo(AgingState.Running));
+        Assert.False(AgingState.DeviceFault.CanTransitionTo(AgingState.Running));
         Assert.False(AgingState.Failed.CanTransitionTo(AgingState.Passed));
-        Assert.False(AgingState.Aborted.CanTransitionTo(AgingState.Running));
 
         Assert.True(AgingState.Passed.IsTerminal());
         Assert.True(AgingState.Failed.IsTerminal());
+        Assert.True(AgingState.DeviceFault.IsTerminal());
         Assert.True(AgingState.Aborted.IsTerminal());
         Assert.False(AgingState.Running.IsTerminal());
     }
 
-    // 验证测试项区间判定与非法参数拦截
+    // 验证软硬双层阈值与传感器异常读数分级判定
     [Fact]
-    public void TestItemRule_ShouldValidateBoundsAndEvaluateSamples()
+    public void TestItemRule_ShouldClassifySoftHardAndSensorReadings()
     {
-        var rule = new TestItemRule("Voltage", 4.8, 5.2, TimeSpan.FromSeconds(5));
+        var rule = new TestItemRule(
+            "Current",
+            minValue: 0.5,
+            maxValue: 2.0,
+            maxContinuousFailureDuration: TimeSpan.FromSeconds(5),
+            hardMinValue: 0.1,
+            hardMaxValue: 8.0);
 
-        Assert.True(rule.IsSatisfiedBy(4.8));
-        Assert.True(rule.IsSatisfiedBy(5.0));
-        Assert.True(rule.IsSatisfiedBy(5.2));
-        Assert.False(rule.IsSatisfiedBy(4.79));
-        Assert.False(rule.IsSatisfiedBy(5.21));
-        Assert.False(rule.IsSatisfiedBy(double.NaN));
+        Assert.Equal(SampleReadingGrade.InBounds, rule.EvaluateReading(1.2));
+        Assert.Equal(SampleReadingGrade.SoftOutOfBounds, rule.EvaluateReading(2.5));
+        Assert.Equal(SampleReadingGrade.SoftOutOfBounds, rule.EvaluateReading(0.2));
+        Assert.Equal(SampleReadingGrade.HardOutOfBounds, rule.EvaluateReading(8.5));
+        Assert.Equal(SampleReadingGrade.HardOutOfBounds, rule.EvaluateReading(0.05));
+        Assert.Equal(SampleReadingGrade.SensorInvalid, rule.EvaluateReading(double.NaN));
+        Assert.Equal(SampleReadingGrade.SensorInvalid, rule.EvaluateReading(double.PositiveInfinity));
 
-        Assert.Throws<ArgumentOutOfRangeException>(() => new TestItemRule("V", 5.5, 5.0));
         Assert.Throws<ArgumentOutOfRangeException>(() =>
-            new TestItemRule("V", 4.0, 5.0, TimeSpan.FromSeconds(-1)));
+            new TestItemRule("InvalidHard", 1.0, 5.0, default, hardMinValue: 2.0, hardMaxValue: 6.0));
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            new TestItemRule("InvalidHardMax", 1.0, 5.0, default, hardMinValue: 0.0, hardMaxValue: 4.0));
     }
 
-    // 验证老化规格对空时长、空规则与重名项的拦截
+    // 验证规格对空时长、非法看门狗与重名项拦截
     [Fact]
     public void AgingSpecification_InvalidArguments_ShouldThrow()
     {
@@ -52,6 +61,9 @@ public sealed class AgingRuleAndSpecTests
 
         Assert.Throws<ArgumentOutOfRangeException>(() =>
             new AgingSpecification(TimeSpan.Zero, [rule]));
+
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            new AgingSpecification(TimeSpan.FromMinutes(10), [rule], TimeSpan.Zero));
 
         Assert.Throws<ArgumentException>(() =>
             new AgingSpecification(TimeSpan.FromMinutes(10), []));

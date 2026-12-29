@@ -1,9 +1,9 @@
 namespace Nancy.Core.Domain.Aging;
 
-// 单测试项达标覆盖与连续不良防抖追踪器
+// 单测试项双层阈值防抖与采样看门狗追踪器
 internal sealed class ItemEvaluationTracker
 {
-    // 绑定测试项索引与判定规则
+    // 绑定测试项索引与双层判定规则
     public ItemEvaluationTracker(int itemIndex, TestItemRule rule)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(itemIndex);
@@ -20,39 +20,95 @@ internal sealed class ItemEvaluationTracker
 
     public bool HasPassedSample { get; private set; }
 
-    public DateTimeOffset? ActiveFailureStartedAt { get; private set; }
+    public TimeSpan? ActiveFailureStartedElapsed { get; private set; }
 
-    public DateTimeOffset? LastSampledAt { get; private set; }
+    public TimeSpan? LastSampledElapsed { get; private set; }
 
-    public bool HasActiveFailure => ActiveFailureStartedAt.HasValue;
+    public bool HasActiveFailure => ActiveFailureStartedElapsed.HasValue;
 
-    // 评估采样值，防抖恢复清零或超时返回故障
-    public AgingFailureInfo? Evaluate(double value, DateTimeOffset sampledAt)
+    // 校验采样耗时未回退于当前项历史记录
+    public bool CanAcceptElapsed(TimeSpan sampleElapsed) =>
+        sampleElapsed >= TimeSpan.Zero &&
+        (!LastSampledElapsed.HasValue || sampleElapsed >= LastSampledElapsed.Value);
+
+    // 分级评估采样值，触发硬瞬断、传感器故障或防抖
+    public AgingFailureInfo? EvaluateSample(double value, TimeSpan sampleElapsed)
     {
-        if (LastSampledAt.HasValue && sampledAt < LastSampledAt.Value)
-        {
-            throw new ArgumentOutOfRangeException(
-                nameof(sampledAt),
-                $"Sample timestamp for '{Rule.ItemId}' cannot move backwards.");
-        }
-
         LastValue = value;
-        LastSampledAt = sampledAt;
+        LastSampledElapsed = sampleElapsed;
 
-        if (Rule.IsSatisfiedBy(value))
+        var grade = Rule.EvaluateReading(value);
+        if (grade == SampleReadingGrade.InBounds)
         {
-            // 防抖期内恢复达标，清零不良计时起点
-            ActiveFailureStartedAt = null;
+            // 防抖期内恢复达标，清零软超限计时起点
+            ActiveFailureStartedElapsed = null;
             HasPassedSample = true;
             return null;
         }
 
-        var failureStart = ActiveFailureStartedAt ?? sampledAt;
-        ActiveFailureStartedAt = failureStart;
+        if (grade == SampleReadingGrade.SensorInvalid)
+        {
+            return new AgingFailureInfo(
+                Rule.ItemId,
+                AgingFaultKind.SensorInvalidReading,
+                value,
+                sampleElapsed,
+                sampleElapsed);
+        }
 
-        var continuousDuration = sampledAt - failureStart;
-        return continuousDuration >= Rule.MaxContinuousFailureDuration
-            ? new AgingFailureInfo(Rule.ItemId, value, failureStart, sampledAt)
+        if (grade == SampleReadingGrade.HardOutOfBounds)
+        {
+            return new AgingFailureInfo(
+                Rule.ItemId,
+                AgingFaultKind.HardLimitInstantTrip,
+                value,
+                sampleElapsed,
+                sampleElapsed);
+        }
+
+        var failureStart = ActiveFailureStartedElapsed ?? sampleElapsed;
+        ActiveFailureStartedElapsed = failureStart;
+
+        return sampleElapsed - failureStart >= Rule.MaxContinuousFailureDuration
+            ? new AgingFailureInfo(
+                Rule.ItemId,
+                AgingFaultKind.SoftLimitTimeout,
+                value,
+                failureStart,
+                sampleElapsed)
+            : null;
+    }
+
+    // 主动巡检未恢复软超限到期与采样失联看门狗
+    public AgingFailureInfo? EvaluateWatchdog(TimeSpan currentElapsed, TimeSpan? maxSilenceDuration)
+    {
+        if (ActiveFailureStartedElapsed.HasValue)
+        {
+            var failureStart = ActiveFailureStartedElapsed.Value;
+            if (currentElapsed - failureStart >= Rule.MaxContinuousFailureDuration)
+            {
+                return new AgingFailureInfo(
+                    Rule.ItemId,
+                    AgingFaultKind.SoftLimitTimeout,
+                    LastValue ?? double.NaN,
+                    failureStart,
+                    currentElapsed);
+            }
+        }
+
+        if (!maxSilenceDuration.HasValue)
+        {
+            return null;
+        }
+
+        var lastPoint = LastSampledElapsed ?? TimeSpan.Zero;
+        return currentElapsed - lastPoint > maxSilenceDuration.Value
+            ? new AgingFailureInfo(
+                Rule.ItemId,
+                AgingFaultKind.SampleSilenceTimeout,
+                LastValue ?? double.NaN,
+                lastPoint,
+                currentElapsed)
             : null;
     }
 
@@ -62,8 +118,8 @@ internal sealed class ItemEvaluationTracker
             ItemIndex,
             Rule.ItemId,
             LastValue,
-            LastSampledAt,
+            LastSampledElapsed,
             HasPassedSample,
             HasActiveFailure,
-            ActiveFailureStartedAt);
+            ActiveFailureStartedElapsed);
 }

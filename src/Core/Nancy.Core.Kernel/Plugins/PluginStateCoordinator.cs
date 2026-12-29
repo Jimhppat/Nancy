@@ -20,14 +20,18 @@ internal sealed class PluginStateCoordinator
         _eventBus = eventBus;
     }
 
-    // 为目标插件构建带依赖权限边界的专属上下文
-    public IPluginContext CreateContextFor(PluginDescriptor descriptor)
+    // 构建带依赖权限边界与报障通道的插件上下文
+    public IPluginContext CreateContextFor(PluginRegistration registration)
     {
+        var descriptor = registration.Descriptor;
         IServiceRegistry scopedServices = _ownedRegistry is null
             ? _rootServices
             : new PluginScopedServiceRegistry(_ownedRegistry, descriptor.Id, descriptor.Dependencies);
 
-        return new PluginContext(scopedServices, _eventBus);
+        return new PluginContext(
+            scopedServices,
+            _eventBus,
+            (exception, _) => HandleFaultAsync(registration, exception));
     }
 
     // 执行插件状态跃迁、清理失效服务并发布事件
@@ -49,7 +53,7 @@ internal sealed class PluginStateCoordinator
         await _eventBus.PublishAsync(changedEvent, CancellationToken.None).ConfigureAwait(false);
     }
 
-    // 将插件置为故障态并发布异常故障内核事件
+    // 尝试切换故障态、清理归属服务并广播故障事件
     public async ValueTask HandleFaultAsync(
         PluginRegistration registration,
         Exception exception,
@@ -57,9 +61,17 @@ internal sealed class PluginStateCoordinator
     {
         var pluginId = registration.Descriptor.Id;
 
-        if (registration.State.CanTransitionTo(PluginState.Faulted))
+        if (registration.TryTransitionTo(PluginState.Faulted, out var previousState))
         {
-            await CapturePublishAsync(() => TransitionAsync(registration, PluginState.Faulted), collector)
+            _ownedRegistry?.RemoveServicesOwnedBy(pluginId);
+            var changedEvent = new PluginStateChanged(
+                pluginId,
+                previousState,
+                PluginState.Faulted,
+                DateTimeOffset.UtcNow);
+            await CapturePublishAsync(
+                    () => _eventBus.PublishAsync(changedEvent, CancellationToken.None),
+                    collector)
                 .ConfigureAwait(false);
         }
 

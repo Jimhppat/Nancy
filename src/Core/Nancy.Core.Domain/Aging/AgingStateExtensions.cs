@@ -11,6 +11,7 @@ public static class AgingStateExtensions
             (AgingState.Pending, AgingState.Aborted) => true,
             (AgingState.Running, AgingState.Passed) => true,
             (AgingState.Running, AgingState.Failed) => true,
+            (AgingState.Running, AgingState.DeviceFault) => true,
             (AgingState.Running, AgingState.Aborted) => true,
             _ => false
         };
@@ -19,5 +20,6 @@ public static class AgingStateExtensions
     public static bool IsTerminal(this AgingState state) =>
         state is AgingState.Passed
             or AgingState.Failed
+            or AgingState.DeviceFault
             or AgingState.Aborted;
 }
