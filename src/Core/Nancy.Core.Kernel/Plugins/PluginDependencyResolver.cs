@@ -5,17 +5,18 @@ namespace Nancy.Core.Kernel.Plugins;
 // 由服务契约供需推导插件依赖并解析拓扑启动顺序
 public static class PluginDependencyResolver
 {
-    // 解析拓扑启动顺序，拦截重复、缺失与循环依赖
+    // 解析拓扑启动顺序，拦截提供方数量不符与循环依赖
     public static IReadOnlyList<PluginDescriptor> ResolveStartupOrder(
         IReadOnlyList<PluginDescriptor> descriptors,
-        Func<Type, bool> isHostProvided)
+        Func<Type, int> countHostProvided)
     {
         ArgumentNullException.ThrowIfNull(descriptors);
-        ArgumentNullException.ThrowIfNull(isHostProvided);
+        ArgumentNullException.ThrowIfNull(countHostProvided);
 
         var descriptorMap = BuildDescriptorMap(descriptors);
         var providers = MapServiceProviders(descriptors);
-        var upstreamIds = MapUpstreamIds(descriptors, providers, isHostProvided);
+        EnsureProviderCounts(descriptors, providers, countHostProvided);
+        var upstreamIds = MapUpstreamIds(descriptors, providers);
         return SortByPendingUpstream(descriptors, descriptorMap, upstreamIds);
     }
 
@@ -29,8 +30,7 @@ public static class PluginDependencyResolver
 
         foreach (var descriptor in startupOrder)
         {
-            if (descriptor.RequiredServices.Any(staleServices.Contains) ||
-                descriptor.OptionalServices.Any(staleServices.Contains))
+            if (ConsumedServices(descriptor).Any(staleServices.Contains))
             {
                 staleServices.UnionWith(descriptor.ProvidedServices);
                 dependentIds.Add(descriptor.Id);
@@ -60,50 +60,111 @@ public static class PluginDependencyResolver
         return map;
     }
 
-    // 建立契约到提供方的索引并拦截重复提供
-    private static Dictionary<Type, PluginDescriptor> MapServiceProviders(
+    // 汇总插件以必需、可选或集合方式消费的契约
+    private static IEnumerable<Type> ConsumedServices(PluginDescriptor descriptor) =>
+        descriptor.RequiredServices
+            .Concat(descriptor.OptionalServices)
+            .Concat(descriptor.CollectedServices);
+
+    // 建立契约到其全部提供方插件的索引
+    private static Dictionary<Type, List<PluginDescriptor>> MapServiceProviders(
         IReadOnlyList<PluginDescriptor> descriptors)
     {
-        var providers = new Dictionary<Type, PluginDescriptor>();
+        var providers = new Dictionary<Type, List<PluginDescriptor>>();
 
         foreach (var descriptor in descriptors)
         {
             foreach (var contract in descriptor.ProvidedServices)
             {
-                if (!providers.TryAdd(contract, descriptor))
+                if (!providers.TryGetValue(contract, out var contractProviders))
                 {
-                    throw new InvalidOperationException(
-                        $"Service '{contract.FullName}' is provided by both '{providers[contract].Id}' and '{descriptor.Id}'.");
+                    contractProviders = [];
+                    providers[contract] = contractProviders;
                 }
+
+                contractProviders.Add(descriptor);
             }
         }
 
         return providers;
     }
 
-    // 由契约需求推导每个插件的直接上游并拦截缺失
+    // 按消费方声明校验必需与可选契约的提供方数量
+    private static void EnsureProviderCounts(
+        IReadOnlyList<PluginDescriptor> descriptors,
+        Dictionary<Type, List<PluginDescriptor>> providers,
+        Func<Type, int> countHostProvided)
+    {
+        foreach (var consumer in descriptors)
+        {
+            foreach (var contract in consumer.RequiredServices)
+            {
+                var sources = ListSources(contract, providers, countHostProvided);
+                if (sources.Count == 0)
+                {
+                    throw new InvalidOperationException(
+                        $"Plugin '{consumer.Id}' requires service '{contract.FullName}', but no registered plugin or host provides it.");
+                }
+
+                EnsureAtMostOneSource(consumer, contract, sources, "requires exactly one provider");
+            }
+
+            foreach (var contract in consumer.OptionalServices)
+            {
+                var sources = ListSources(contract, providers, countHostProvided);
+                EnsureAtMostOneSource(consumer, contract, sources, "accepts at most one provider");
+            }
+        }
+    }
+
+    // 列出契约的全部提供来源，含插件与宿主实例
+    private static List<string> ListSources(
+        Type contract,
+        Dictionary<Type, List<PluginDescriptor>> providers,
+        Func<Type, int> countHostProvided)
+    {
+        List<string> sources = [];
+
+        if (providers.TryGetValue(contract, out var contractProviders))
+        {
+            sources.AddRange(contractProviders.Select(provider => $"'{provider.Id}'"));
+        }
+
+        sources.AddRange(Enumerable.Repeat("the host", countHostProvided(contract)));
+        return sources;
+    }
+
+    // 拦截要求唯一的契约出现多个提供来源
+    private static void EnsureAtMostOneSource(
+        PluginDescriptor consumer,
+        Type contract,
+        List<string> sources,
+        string expectation)
+    {
+        if (sources.Count <= 1)
+        {
+            return;
+        }
+
+        throw new InvalidOperationException(
+            $"Plugin '{consumer.Id}' {expectation} of service '{contract.FullName}', " +
+            $"but {sources.Count} are registered: {string.Join(", ", sources)}.");
+    }
+
+    // 由契约需求推导每个插件的直接上游插件
     private static Dictionary<string, HashSet<string>> MapUpstreamIds(
         IReadOnlyList<PluginDescriptor> descriptors,
-        Dictionary<Type, PluginDescriptor> providers,
-        Func<Type, bool> isHostProvided)
+        Dictionary<Type, List<PluginDescriptor>> providers)
     {
         var upstreamIds = new Dictionary<string, HashSet<string>>(descriptors.Count, StringComparer.OrdinalIgnoreCase);
 
         foreach (var descriptor in descriptors)
         {
-            var missing = descriptor.RequiredServices
-                .FirstOrDefault(contract => !providers.ContainsKey(contract) && !isHostProvided(contract));
-            if (missing is not null)
-            {
-                throw new InvalidOperationException(
-                    $"Plugin '{descriptor.Id}' requires service '{missing.FullName}', but no registered plugin or host provides it.");
-            }
-
-            // 可选契约无提供方时不产生依赖边
-            upstreamIds[descriptor.Id] = descriptor.RequiredServices
-                .Concat(descriptor.OptionalServices)
+            // 无插件提供方的契约不产生依赖边
+            upstreamIds[descriptor.Id] = ConsumedServices(descriptor)
                 .Where(providers.ContainsKey)
-                .Select(contract => providers[contract].Id)
+                .SelectMany(contract => providers[contract])
+                .Select(provider => provider.Id)
                 .ToHashSet(StringComparer.OrdinalIgnoreCase);
         }
 

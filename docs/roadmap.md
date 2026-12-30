@@ -5,21 +5,21 @@
 ## 阶段 1：`Nancy.Core.Abstractions` 微内核契约层（已完成）
 
 - [x] `Plugins/PluginState.cs` & `PluginStateExtensions.cs`：插件状态枚举与合法流转规则
-- [x] `Plugins/PluginDescriptor.cs`：插件只读元数据与服务契约供需声明（提供/必需/可选）校验
-- [x] `Services/IServiceRegistry.cs`：单例服务契约注册与解析接口
+- [x] `Plugins/PluginDescriptor.cs`：插件只读元数据与服务契约供需声明（提供/必需/可选/集合）校验
+- [x] `Services/IServiceRegistry.cs`：多实例服务契约注册、唯一解析与全部解析接口
 - [x] `Events/IKernelEvent.cs`、`IKernelEventBus.cs`、`PluginStateChanged.cs` & `PluginFaulted.cs`：内核异步事件总线与插件状态/故障上报事件契约
 - [x] `Plugins/IPluginContext.cs` & `IPlugin.cs`：带运行期主动报障 `ReportFaultAsync` 的插件上下文与生命周期主契约
 
 ## 阶段 2：`Nancy.Core.Kernel` 微内核引擎与单元测试（已完成）
 
-- [x] `Services/ServiceRegistry.cs` & `PluginScopedServiceRegistry`：记录服务归属、仅允许插件注册与解析其声明的契约，并在故障/销毁时自动清理服务
+- [x] `Services/ServiceRegistry.cs` & `PluginScopedServiceRegistry`：一个契约可挂多个实例并记录归属，仅允许插件按声明的方式注册与解析契约，并在故障/销毁时自动清理服务
 - [x] `Events/InMemoryKernelEventBus.cs`、`EventBucket.cs` & `EventSubscription`：精确类型无锁快照派发、0GC 同步快路径、异常隔离聚合与幂等退订句柄
-- [x] `Plugins/PluginContext.cs` & `PluginDependencyResolver`：运行期主动报障上下文，由契约供需推导依赖拓扑，拦截缺失提供方、重复提供方与循环依赖
+- [x] `Plugins/PluginContext.cs` & `PluginDependencyResolver`：运行期主动报障上下文，由契约供需推导依赖拓扑，按消费方声明校验提供方数量并拦截循环依赖
 - [x] `Plugins/PluginCatalog.cs`：插件登记表与拓扑顺序，首次顺序解析通过后才冻结登记
 - [x] `Plugins/PluginRegistration.cs`、`PluginStateCoordinator`、`PluginLifecycleRunner` & `KernelEngine`：工厂注册、两阶段启动、单插件硬超时逆序停机保护、异常回滚、状态/故障事件广播，`RebuildPluginAsync` 级联重建传递下游，运行中补启动未运行插件
 - [x] `KernelOptions.cs` 与 `TimeProvider` 注入：启动/停机/通知三类时限可配置，事件时间戳与全部限时由注入时间源驱动
 - [x] `Plugins/NotificationCircuit.cs` 与实例绑定上下文：订阅方超时后熔断同类通知，故障/销毁/被替换实例的迟到注册与报障失效
-- [x] `Nancy.Core.Kernel.Tests`：155 项单元与集成测试全部通过
+- [x] `Nancy.Core.Kernel.Tests`：170 项单元与集成测试全部通过
 
 ## 阶段 3：`Nancy.Core.Domain` 老化测试核心领域层（已完成）
 
@@ -40,7 +40,7 @@
 
 - [x] `Nancy.Plugins.Storage`：64 位校验和二进制编码、物理刷盘双代备份原子替换检查点库 `AtomicFileCheckpointStore`、追加写盘归档器 `JsonLinesResultSinkStore` 与 `LocalStoragePlugin`
 - [x] `Nancy.Plugins.Scheduler`：基于双 `PeriodicTimer` 的看门狗巡检与检查点周期落盘通用插件 `AgingSchedulerPlugin`，支持单拍异常隔离与运行期致命故障上报
-- [x] `Nancy.Plugins.Tests`：3 项覆盖主文件损坏回退 `.bak`、JSONL 非有限值安全归档与定时巡检/跨重启检查点续跑集成测试全部通过（全库共 175 项测试通过）
+- [x] `Nancy.Plugins.Tests`：3 项覆盖主文件损坏回退 `.bak`、JSONL 非有限值安全归档与定时巡检/跨重启检查点续跑集成测试全部通过（全库共 190 项测试通过）
 
 ## 阶段 6：外部插件程序集动态发现与声明式配置装载机制（下一阶段）
 

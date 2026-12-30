@@ -17,11 +17,12 @@ internal sealed class RecordingPlugin : IPlugin
         IEnumerable<Type>? provides = null,
         IEnumerable<Type>? requires = null,
         IEnumerable<Type>? optional = null,
+        IEnumerable<Type>? collects = null,
         Func<IPluginContext, CancellationToken, Task>? onInitialize = null,
         Func<CancellationToken, Task>? onStart = null,
         Func<CancellationToken, Task>? onStop = null)
     {
-        Descriptor = new PluginDescriptor(id, id, new Version(1, 0, 0), provides, requires, optional);
+        Descriptor = new PluginDescriptor(id, id, new Version(1, 0, 0), provides, requires, optional, collects);
         _timeline = timeline;
         _onInitialize = onInitialize;
         _onStart = onStart;

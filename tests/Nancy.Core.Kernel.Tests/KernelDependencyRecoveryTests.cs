@@ -79,15 +79,7 @@ public sealed class KernelDependencyRecoveryTests
             _timeline,
             provides: [typeof(IMiddleLayer)],
             requires: [typeof(ILowerLayer)]));
-        engine.RegisterPlugin(() => new RecordingPlugin(
-            "plugin.lower",
-            _timeline,
-            provides: [typeof(ILowerLayer)],
-            onInitialize: (context, _) =>
-            {
-                lowerContext = context;
-                return Task.CompletedTask;
-            }));
+        RegisterLowerLayer(engine, context => lowerContext = context);
         await engine.StartAsync();
 
         await lowerContext!.ReportFaultAsync(new IOException("Link lost."));
@@ -97,6 +89,23 @@ public sealed class KernelDependencyRecoveryTests
         Assert.Equal(
             ["stop:plugin.top", "stop:plugin.mid", "dispose:plugin.top", "dispose:plugin.mid", "dispose:plugin.lower"],
             _timeline);
+    }
+
+    // 验证重建集合契约的提供方时收集方一并重建
+    [Fact]
+    public async Task RebuildPluginAsync_ShouldCascadeToPluginsCollectingTheService()
+    {
+        IPluginContext? lowerContext = null;
+        await using var engine = new KernelEngine();
+        engine.RegisterPlugin(() => new RecordingPlugin("plugin.collector", _timeline, collects: [typeof(ILowerLayer)]));
+        RegisterLowerLayer(engine, context => lowerContext = context);
+        await engine.StartAsync();
+
+        await lowerContext!.ReportFaultAsync(new IOException("Link lost."));
+        _timeline.Clear();
+        await engine.RebuildPluginAsync("plugin.lower");
+
+        Assert.Equal(["stop:plugin.collector", "dispose:plugin.collector", "dispose:plugin.lower"], _timeline);
     }
 
     // 验证补启动失败时不回滚此前已在运行的插件
@@ -154,6 +163,18 @@ public sealed class KernelDependencyRecoveryTests
 
         Assert.Equal(PluginState.Running, engine.GetPluginState(ConsumerId));
     }
+
+    // 注册提供下层标记契约并交出其上下文的插件
+    private void RegisterLowerLayer(KernelEngine engine, Action<IPluginContext> captureContext) =>
+        engine.RegisterPlugin(() => new RecordingPlugin(
+            "plugin.lower",
+            _timeline,
+            provides: [typeof(ILowerLayer)],
+            onInitialize: (context, _) =>
+            {
+                captureContext(context);
+                return Task.CompletedTask;
+            }));
 
     // 注册可按代次启动失败的提供方与持有其服务的消费方
     private void RegisterProviderAndConsumer(KernelEngine engine)

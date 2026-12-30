@@ -48,12 +48,12 @@ internal sealed class PluginCatalog
     }
 
     // 按当前描述解析拓扑正序，校验通过后冻结登记表
-    public IReadOnlyList<PluginRegistration> ResolveStartupOrder(Func<Type, bool> isHostProvided)
+    public IReadOnlyList<PluginRegistration> ResolveStartupOrder(Func<Type, int> countHostProvided)
     {
         lock (_sync)
         {
             var descriptors = _registrations.Select(item => item.Descriptor).ToArray();
-            var sorted = PluginDependencyResolver.ResolveStartupOrder(descriptors, isHostProvided);
+            var sorted = PluginDependencyResolver.ResolveStartupOrder(descriptors, countHostProvided);
 
             _startupOrder = [.. sorted.Select(descriptor => _registrationMap[descriptor.Id])];
             return _startupOrder;

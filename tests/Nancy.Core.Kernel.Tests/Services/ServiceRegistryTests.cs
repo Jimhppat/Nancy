@@ -2,7 +2,7 @@ using Nancy.Core.Kernel.Services;
 
 namespace Nancy.Core.Kernel.Tests.Services;
 
-// 服务契约注册表单元测试
+// 多实例服务契约注册表单元测试
 public sealed class ServiceRegistryTests
 {
     private interface ISamplePort
@@ -29,15 +29,31 @@ public sealed class ServiceRegistryTests
         Assert.Same(adapter, registry.ResolveRequired<ISamplePort>());
     }
 
-    // 验证重复注册同一服务契约时抛出异常
+    // 验证同一契约可注册多个实例并按注册顺序全部取回
     [Fact]
-    public void Register_DuplicateService_ShouldThrowInvalidOperationException()
+    public void ResolveAll_MultipleInstances_ShouldReturnAllInRegistrationOrder()
     {
         var registry = new ServiceRegistry();
         registry.Register<ISamplePort>(new SampleAdapter("First"));
+        registry.Register<ISamplePort>(new SampleAdapter("Second"));
 
-        Assert.Throws<InvalidOperationException>(() =>
-            registry.Register<ISamplePort>(new SampleAdapter("Second")));
+        var all = registry.ResolveAll<ISamplePort>();
+
+        Assert.Equal(["First", "Second"], all.Select(item => item.Name).ToArray());
+    }
+
+    // 验证契约有多个实例时按唯一解析会抛异常而非任选其一
+    [Fact]
+    public void ResolveSingle_MultipleInstances_ShouldThrowInsteadOfPickingOne()
+    {
+        var registry = new ServiceRegistry();
+        registry.Register<ISamplePort>(new SampleAdapter("First"));
+        registry.Register<ISamplePort>(new SampleAdapter("Second"));
+
+        var ex = Assert.Throws<InvalidOperationException>(() => registry.TryResolve<ISamplePort>(out _));
+
+        Assert.Contains(nameof(ServiceRegistry.ResolveAll), ex.Message);
+        Assert.Throws<InvalidOperationException>(() => registry.ResolveRequired<ISamplePort>());
     }
 
     // 验证解析未注册服务时的返回与异常行为
@@ -49,5 +65,6 @@ public sealed class ServiceRegistryTests
         Assert.False(registry.TryResolve<ISamplePort>(out var missing));
         Assert.Null(missing);
         Assert.Throws<InvalidOperationException>(() => registry.ResolveRequired<ISamplePort>());
+        Assert.Empty(registry.ResolveAll<ISamplePort>());
     }
 }

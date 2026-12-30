@@ -1,4 +1,4 @@
-﻿using System.Collections.ObjectModel;
+using System.Collections.ObjectModel;
 
 namespace Nancy.Core.Abstractions.Plugins;
 
@@ -12,7 +12,8 @@ public sealed class PluginDescriptor
         Version version,
         IEnumerable<Type>? providedServices = null,
         IEnumerable<Type>? requiredServices = null,
-        IEnumerable<Type>? optionalServices = null)
+        IEnumerable<Type>? optionalServices = null,
+        IEnumerable<Type>? collectedServices = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(id);
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
@@ -24,10 +25,9 @@ public sealed class PluginDescriptor
         ProvidedServices = NormalizeContracts(providedServices, nameof(providedServices));
         RequiredServices = NormalizeContracts(requiredServices, nameof(requiredServices));
         OptionalServices = NormalizeContracts(optionalServices, nameof(optionalServices));
+        CollectedServices = NormalizeContracts(collectedServices, nameof(collectedServices));
 
-        EnsureNoOverlap(RequiredServices, ProvidedServices, "requires a service it provides itself");
-        EnsureNoOverlap(OptionalServices, ProvidedServices, "optionally uses a service it provides itself");
-        EnsureNoOverlap(RequiredServices, OptionalServices, "declares a service as both required and optional");
+        EnsureEachContractDeclaredOnce();
     }
 
     public string Id { get; }
@@ -39,11 +39,14 @@ public sealed class PluginDescriptor
     // 本插件在初始化阶段注册的服务契约
     public IReadOnlyList<Type> ProvidedServices { get; }
 
-    // 无提供方时拒绝启动的必需服务契约
+    // 必须恰有一个提供方的必需服务契约
     public IReadOnlyList<Type> RequiredServices { get; }
 
-    // 有提供方时才使用的可选服务契约
+    // 至多一个提供方、有则使用的可选服务契约
     public IReadOnlyList<Type> OptionalServices { get; }
+
+    // 提供方数量不限、全部取用的集合服务契约
+    public IReadOnlyList<Type> CollectedServices { get; }
 
     // 格式化输出插件标识与版本
     public override string ToString() => $"{Name} ({Id} v{Version})";
@@ -74,13 +77,28 @@ public sealed class PluginDescriptor
         return result.AsReadOnly();
     }
 
-    // 拦截同一契约出现在两类互斥声明中
-    private void EnsureNoOverlap(IReadOnlyList<Type> first, IReadOnlyList<Type> second, string violation)
+    // 拦截同一契约出现在两类声明中
+    private void EnsureEachContractDeclaredOnce()
     {
-        var overlap = first.FirstOrDefault(second.Contains);
-        if (overlap is not null)
+        var declaredIn = new Dictionary<Type, string>();
+        (string Kind, IReadOnlyList<Type> Contracts)[] declarations =
+        [
+            (nameof(ProvidedServices), ProvidedServices),
+            (nameof(RequiredServices), RequiredServices),
+            (nameof(OptionalServices), OptionalServices),
+            (nameof(CollectedServices), CollectedServices),
+        ];
+
+        foreach (var (kind, contracts) in declarations)
         {
-            throw new ArgumentException($"Plugin '{Id}' {violation}: '{overlap.FullName}'.");
+            foreach (var contract in contracts)
+            {
+                if (!declaredIn.TryAdd(contract, kind))
+                {
+                    throw new ArgumentException(
+                        $"Plugin '{Id}' declares service '{contract.FullName}' in both {declaredIn[contract]} and {kind}.");
+                }
+            }
         }
     }
 }

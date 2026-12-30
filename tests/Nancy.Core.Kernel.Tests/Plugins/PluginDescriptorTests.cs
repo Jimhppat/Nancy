@@ -50,19 +50,40 @@ public sealed class PluginDescriptorTests
         Assert.Equal([typeof(IChamberContract)], descriptor.ProvidedServices);
         Assert.Equal([typeof(IPowerContract)], descriptor.RequiredServices);
         Assert.Empty(descriptor.OptionalServices);
+        Assert.Empty(descriptor.CollectedServices);
     }
 
-    // 验证同一契约不能出现在两类互斥声明中
-    [Fact]
-    public void Constructor_OverlappingDeclarations_ShouldThrowArgumentException()
+    // 验证同一契约不能出现在任意两类声明中
+    [Theory]
+    [InlineData(0, 1)]
+    [InlineData(0, 2)]
+    [InlineData(0, 3)]
+    [InlineData(1, 2)]
+    [InlineData(1, 3)]
+    [InlineData(2, 3)]
+    public void Constructor_ContractDeclaredInTwoKinds_ShouldThrowNamingBothKinds(int firstKind, int secondKind)
     {
-        Type[] power = [typeof(IPowerContract)];
+        string[] kindNames =
+        [
+            nameof(PluginDescriptor.ProvidedServices),
+            nameof(PluginDescriptor.RequiredServices),
+            nameof(PluginDescriptor.OptionalServices),
+            nameof(PluginDescriptor.CollectedServices),
+        ];
+        var declarations = new Type[]?[4];
+        declarations[firstKind] = [typeof(IPowerContract)];
+        declarations[secondKind] = [typeof(IPowerContract)];
 
-        Assert.Throws<ArgumentException>(() =>
-            new PluginDescriptor("nancy.power", "Power", DefaultVersion, providedServices: power, requiredServices: power));
-        Assert.Throws<ArgumentException>(() =>
-            new PluginDescriptor("nancy.power", "Power", DefaultVersion, providedServices: power, optionalServices: power));
-        Assert.Throws<ArgumentException>(() =>
-            new PluginDescriptor("nancy.power", "Power", DefaultVersion, requiredServices: power, optionalServices: power));
+        var ex = Assert.Throws<ArgumentException>(() => new PluginDescriptor(
+            "nancy.power",
+            "Power",
+            DefaultVersion,
+            declarations[0],
+            declarations[1],
+            declarations[2],
+            declarations[3]));
+
+        Assert.Contains(kindNames[firstKind], ex.Message);
+        Assert.Contains(kindNames[secondKind], ex.Message);
     }
 }

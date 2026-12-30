@@ -28,21 +28,21 @@ flowchart TD
 - **`Nancy.Core.Application`**：老化定长通道预分配、六边形业务输入/输出端口、**零具体实现的纯抽象硬件模块与数据管道契约（`Aging/Hardware/`）**、分闸重试与触点粘连锁死急停、掉电检查点持久化及微内核桥接插件（引用 `Nancy.Core.Domain` 与 `Nancy.Core.Abstractions`）。
 - **`Nancy.Plugins.Storage`**：本地物理刷盘双代备份检查点存储与追加式 JSONL 终态结果归档通用插件（引用 `Nancy.Core.Application` 与 `Nancy.Core.Abstractions`）。
 - **`Nancy.Plugins.Scheduler`**：基于双 `PeriodicTimer` 的后台看门狗巡检与周期检查点落盘通用调度插件（引用 `Nancy.Core.Application` 与 `Nancy.Core.Abstractions`）。
-- **4 个测试工程**：共 175 项测试覆盖微内核契约、工控安全边界、异构模块类型（`ReadOnlySpan<byte>` 字节流与 CAN 帧）抽象管道 0GC 验证及掉电恢复闭环。
+- **4 个测试工程**：共 190 项测试覆盖微内核契约、工控安全边界、异构模块类型（`ReadOnlySpan<byte>` 字节流与 CAN 帧）抽象管道 0GC 验证及掉电恢复闭环。
 
 ## 2. 已落地模块：`Nancy.Core.Abstractions`
 
 - **`Plugins/PluginState` & `PluginStateExtensions`**：9 阶段软件插件状态枚举、15 条合法流转守卫 `CanTransitionTo` 与 `IsTransient` 过渡态判断。
-- **`Plugins/PluginDescriptor`**：封装只读的 `Id`、`Name`、`Version` 与三类服务契约声明——`ProvidedServices`（本插件在初始化阶段注册）、`RequiredServices`（无提供方即拒绝启动）、`OptionalServices`（有提供方时才使用）；契约去重，并拦截同一契约同时出现在两类声明中。插件之间不引用彼此的 ID，依赖关系完全由契约供需推导。
+- **`Plugins/PluginDescriptor`**：封装只读的 `Id`、`Name`、`Version` 与四类服务契约声明——`ProvidedServices`（本插件在初始化阶段注册）、`RequiredServices`（必须恰有一个提供方）、`OptionalServices`（至多一个提供方，有则使用）、`CollectedServices`（提供方数量不限，全部取用）；契约去重，并拦截同一契约同时出现在两类声明中。插件之间不引用彼此的 ID，依赖关系完全由契约供需推导；一个契约允许几个提供方由消费方的声明决定，提供方的写法不变。
 - **`Plugins/IPluginContext` & `IPlugin`**：暴露受控上下文（`Services`、`EventBus` 及运行期后台故障上报 `ReportFaultAsync`）与支持 `CancellationToken`、`IAsyncDisposable` 的插件生命周期契约。
-- **`Services/IServiceRegistry`**：单例契约注册 `Register`、尝试解析 `TryResolve` 与必需依赖解析 `ResolveRequired`。
+- **`Services/IServiceRegistry`**：`Register` 为契约追加一个实例（同一契约可有多个）；`TryResolve` 与 `ResolveRequired` 按唯一实例解析，存在多个时抛异常而不任选其一；`ResolveAll` 按注册顺序返回全部实例，无则为空。
 - **`Events/IKernelEvent`、`IKernelEventBus`、`PluginStateChanged` & `PluginFaulted`**：带 `OccurredAt` 时间戳的事件契约、异步发布/显式退订总线接口，以及零装箱值类型插件状态变更与异常故障上报事件。
 
 ## 3. 已落地模块：`Nancy.Core.Kernel`
 
-- **`Services/ServiceRegistry` & `PluginScopedServiceRegistry`**：线程安全记录服务归属插件 ID（宿主直接注册的服务无归属）；插件专属视图只允许注册 `ProvidedServices` 中声明的契约、只允许解析自身声明的三类契约，未声明即抛异常（无论该契约由谁提供），并在插件转入 `Faulted` 或 `Disposed` 时自动清理其注册的全部服务。视图绑定创建时的插件实例：实例已故障、已销毁或已被重建替换后，其迟到的服务注册被拒绝（与状态切换原子互斥），被替换实例的迟到报障不再生效。
+- **`Services/ServiceRegistry` & `PluginScopedServiceRegistry`**：线程安全地为每个契约保存多个实例并记录各自归属的插件 ID（宿主直接注册的实例无归属）；插件专属视图只允许注册 `ProvidedServices` 中声明的契约，解析方式必须与声明一致——声明为必需或可选的契约只能按唯一实例解析，声明为集合的契约只能用 `ResolveAll` 解析，未声明即抛异常（无论该契约由谁提供），并在插件转入 `Faulted` 或 `Disposed` 时自动清理其注册的全部实例。视图绑定创建时的插件实例：实例已故障、已销毁或已被重建替换后，其迟到的服务注册被拒绝（与状态切换原子互斥），被替换实例的迟到报障不再生效。
 - **`Events/InMemoryKernelEventBus`、`EventBucket` & `EventSubscription`**：按精确事件类型分桶存储只读快照，按订阅顺序串行派发；值类型事件同步完成路径保持 0GC，处理器异常互不阻断并聚合为 `AggregateException`，支持取消短路与 `IDisposable` 幂等退订。
-- **`Plugins/PluginContext` & `PluginDependencyResolver`**：封装运行期主动报障回调上下文；解析器由“契约 → 提供方”推导插件间的依赖边并做拓扑排序：必需契约既无插件提供、宿主也未注册时，在任何插件初始化之前拒绝启动；可选契约有提供方则排在其后，无提供方则不产生依赖；同时拦截重复 ID、同一契约多个提供方与循环依赖（报错给出一条真实环路）。
+- **`Plugins/PluginContext` & `PluginDependencyResolver`**：封装运行期主动报障回调上下文；解析器由“契约 → 全部提供方”推导插件间的依赖边并做拓扑排序，并在任何插件初始化之前按消费方的声明校验提供方数量（插件提供方与宿主已注册实例合计）：必需契约必须恰有一个，可选契约至多一个，集合契约不限；数量不符时报错指明消费方与全部提供来源。消费方排在其所消费契约的全部插件提供方之后；同时拦截重复 ID 与循环依赖（报错给出一条真实环路）。
 - **`Plugins/PluginCatalog`**：线程安全的插件登记表，保存最近一次解析出的拓扑顺序；首次顺序解析通过后才冻结登记，因校验失败而被拒的启动之后仍可补注册插件。
 - **`Plugins/PluginRegistration`、`PluginStateCoordinator`、`PluginLifecycleRunner` & `KernelEngine`**：采用 `Func<IPlugin>` 工厂注册，串行管控两阶段启动、带单插件硬超时保护的逆序停机/销毁（防止上层挂死插件阻塞底层硬件断电）、异常逆序回滚与全程 `PluginStateChanged`/`PluginFaulted` 上报。初始化结束时校验插件已注册其声明提供的全部契约，否则该插件转入 `Faulted`。
   - **故障恢复**：`RebuildPluginAsync` 把故障插件连同其全部传递下游（凡已初始化过的）按逆序停止、销毁并用工厂重建至 `Registered`，下游因此不会继续持有已销毁实例的服务；工厂抛错的插件停在 `Disposed`，可再次重建。`StartAsync` 可在内核运行中调用，只拉起尚未运行的插件，失败时也只回滚本次启动的插件，因此恢复单个插件无需全量停机。

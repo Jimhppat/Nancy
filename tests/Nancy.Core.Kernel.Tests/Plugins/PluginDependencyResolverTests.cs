@@ -48,7 +48,7 @@ public sealed class PluginDependencyResolverTests
 
         var ordered = PluginDependencyResolver.ResolveStartupOrder(
             [scheduler],
-            contract => contract == typeof(IPower));
+            contract => contract == typeof(IPower) ? 1 : 0);
 
         Assert.Single(ordered);
     }
@@ -64,17 +64,65 @@ public sealed class PluginDependencyResolverTests
         Assert.Equal(["nancy.consumer"], Resolve(consumer));
     }
 
-    // 验证同一契约出现两个提供方时被拦截
+    // 验证必需契约有两个提供方时报出消费方与全部提供方
     [Fact]
-    public void ResolveStartupOrder_DuplicateProvider_ShouldThrowNamingBothPlugins()
+    public void ResolveStartupOrder_RequiredServiceWithTwoProviders_ShouldThrowNamingConsumerAndProviders()
+    {
+        var first = Describe("nancy.power.a", provides: [typeof(IPower)]);
+        var second = Describe("nancy.power.b", provides: [typeof(IPower)]);
+        var consumer = Describe("nancy.consumer", requires: [typeof(IPower)]);
+
+        var ex = Assert.Throws<InvalidOperationException>(() => Resolve(first, second, consumer));
+
+        Assert.Contains("nancy.consumer", ex.Message);
+        Assert.Contains("nancy.power.a", ex.Message);
+        Assert.Contains("nancy.power.b", ex.Message);
+    }
+
+    // 验证可选契约有两个提供方时同样被拦截
+    [Fact]
+    public void ResolveStartupOrder_OptionalServiceWithTwoProviders_ShouldThrow()
+    {
+        var first = Describe("nancy.power.a", provides: [typeof(IPower)]);
+        var second = Describe("nancy.power.b", provides: [typeof(IPower)]);
+        var consumer = Describe("nancy.consumer", optional: [typeof(IPower)]);
+
+        Assert.Throws<InvalidOperationException>(() => Resolve(first, second, consumer));
+    }
+
+    // 验证宿主实例与插件提供方合计超过一个时被拦截
+    [Fact]
+    public void ResolveStartupOrder_RequiredServiceFromHostAndPlugin_ShouldThrowNamingHost()
+    {
+        var power = Describe("nancy.power", provides: [typeof(IPower)]);
+        var consumer = Describe("nancy.consumer", requires: [typeof(IPower)]);
+
+        var ex = Assert.Throws<InvalidOperationException>(() =>
+            PluginDependencyResolver.ResolveStartupOrder([power, consumer], _ => 1));
+
+        Assert.Contains("the host", ex.Message);
+    }
+
+    // 验证集合契约接受任意个提供方并排在全部提供方之后
+    [Fact]
+    public void ResolveStartupOrder_CollectedService_ShouldOrderAfterEveryProvider()
+    {
+        var collector = Describe("nancy.collector", collects: [typeof(IPower)]);
+        var first = Describe("nancy.power.a", provides: [typeof(IPower)]);
+        var second = Describe("nancy.power.b", provides: [typeof(IPower)]);
+
+        Assert.Equal(["nancy.power.a", "nancy.power.b", "nancy.collector"], Resolve(collector, first, second));
+        Assert.Equal(["nancy.collector"], Resolve(collector));
+    }
+
+    // 验证无人要求唯一时同一契约可有多个提供方
+    [Fact]
+    public void ResolveStartupOrder_TwoProvidersWithoutSingleConsumer_ShouldSucceed()
     {
         var first = Describe("nancy.power.a", provides: [typeof(IPower)]);
         var second = Describe("nancy.power.b", provides: [typeof(IPower)]);
 
-        var ex = Assert.Throws<InvalidOperationException>(() => Resolve(first, second));
-
-        Assert.Contains("nancy.power.a", ex.Message);
-        Assert.Contains("nancy.power.b", ex.Message);
+        Assert.Equal(["nancy.power.a", "nancy.power.b"], Resolve(first, second));
     }
 
     // 验证循环依赖报错只列出环上的插件
@@ -96,10 +144,11 @@ public sealed class PluginDependencyResolverTests
         string id,
         Type[]? provides = null,
         Type[]? requires = null,
-        Type[]? optional = null) =>
-        new(id, id, DefaultVersion, provides, requires, optional);
+        Type[]? optional = null,
+        Type[]? collects = null) =>
+        new(id, id, DefaultVersion, provides, requires, optional, collects);
 
     // 在宿主不提供任何契约的前提下解析启动顺序
     private static string[] Resolve(params PluginDescriptor[] descriptors) =>
-        [.. PluginDependencyResolver.ResolveStartupOrder(descriptors, _ => false).Select(item => item.Id)];
+        [.. PluginDependencyResolver.ResolveStartupOrder(descriptors, _ => 0).Select(item => item.Id)];
 }

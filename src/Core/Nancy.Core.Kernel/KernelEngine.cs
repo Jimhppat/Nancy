@@ -113,7 +113,7 @@ public sealed class KernelEngine : IAsyncDisposable
         try
         {
             ThrowIfDisposed();
-            var ordered = _catalog.ResolveStartupOrder(_services.IsHostProvided);
+            var ordered = _catalog.ResolveStartupOrder(_services.CountHostProvided);
             EnsureNoFaultedPlugins(ordered);
 
             var notificationErrors = await _runner
