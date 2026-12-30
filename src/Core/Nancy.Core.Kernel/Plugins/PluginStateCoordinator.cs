@@ -28,12 +28,10 @@ internal sealed class PluginStateCoordinator
     // 构建绑定当前实例的受限服务视图与报障通道
     public IPluginContext CreateContextFor(PluginRegistration registration)
     {
-        var descriptor = registration.Descriptor;
         var instance = registration.Plugin;
         var scopedServices = new PluginScopedServiceRegistry(
             _services,
-            descriptor.Id,
-            descriptor.Dependencies,
+            instance.Descriptor,
             register => registration.TryRunWhileActive(instance, register));
 
         // 实例被重建替换后其迟到报障不再生效
@@ -43,6 +41,20 @@ internal sealed class PluginStateCoordinator
             (exception, _) => registration.IsCurrentInstance(instance)
                 ? ReportRuntimeFaultAsync(registration, exception)
                 : ValueTask.CompletedTask);
+    }
+
+    // 校验插件已注册其声明提供的全部服务
+    public void EnsureProvidedServicesRegistered(PluginRegistration registration)
+    {
+        var descriptor = registration.Descriptor;
+        var unregistered = descriptor.ProvidedServices
+            .FirstOrDefault(contract => !_services.IsOwnedBy(contract, descriptor.Id));
+
+        if (unregistered is not null)
+        {
+            throw new InvalidOperationException(
+                $"Plugin '{descriptor.Id}' declares service '{unregistered.FullName}' in ProvidedServices but did not register it during {nameof(IPlugin.InitializeAsync)}.");
+        }
     }
 
     // 执行状态跃迁并隔离通知，订阅异常入收集器

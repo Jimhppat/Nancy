@@ -21,7 +21,13 @@ public sealed class AgingApplicationPluginTests
         public PluginDescriptor Descriptor { get; } = new(
             "nancy.aging.hardware.fake",
             "Fake Aging Hardware Adapter",
-            new Version(1, 0, 0));
+            new Version(1, 0, 0),
+            providedServices:
+            [
+                typeof(IAgingSlotPowerPort),
+                typeof(IAgingResultSinkPort),
+                typeof(IAgingCheckpointPort),
+            ]);
 
         // 注册电源控制、结果归档与检查点输出端口
         public Task InitializeAsync(IPluginContext context, CancellationToken cancellationToken = default)
@@ -53,7 +59,6 @@ public sealed class AgingApplicationPluginTests
 
         await using var engine = new KernelEngine();
         engine.RegisterPlugin(() => new AgingApplicationPlugin(
-            dependencies: ["nancy.aging.hardware.fake"],
             timeProvider: clock,
             slotCapacity: 16));
         engine.RegisterPlugin(() => new FakeHardwareAdapterPlugin(powerPort, resultSink, checkpointPort));

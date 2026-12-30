@@ -62,9 +62,13 @@ public sealed class KernelNotificationIsolationTests
         var entered = new TaskCompletionSource();
         var hangEnabled = false;
         var engine = CreateEngineWithLongShutdownTimeout(clock);
-        engine.RegisterPlugin(() => new RecordingPlugin("plugin.power", timeline));
-        engine.RegisterPlugin(() => new RecordingPlugin("plugin.mid", timeline, dependencies: ["plugin.power"]));
-        engine.RegisterPlugin(() => new RecordingPlugin("plugin.top", timeline, dependencies: ["plugin.mid"]));
+        engine.RegisterPlugin(() => new RecordingPlugin("plugin.power", timeline, provides: [typeof(ILowerLayer)]));
+        engine.RegisterPlugin(() => new RecordingPlugin(
+            "plugin.mid",
+            timeline,
+            provides: [typeof(IMiddleLayer)],
+            requires: [typeof(ILowerLayer)]));
+        engine.RegisterPlugin(() => new RecordingPlugin("plugin.top", timeline, requires: [typeof(IMiddleLayer)]));
         var sub = engine.EventBus.Subscribe<PluginStateChanged>((_, _) =>
             hangEnabled ? HangAfterSignal(entered) : ValueTask.CompletedTask);
 

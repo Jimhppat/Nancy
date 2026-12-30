@@ -21,7 +21,8 @@ public sealed class LocalStoragePlugin : IPlugin
         Descriptor = new PluginDescriptor(
             DefaultPluginId,
             "Nancy Local Power-Safe Storage",
-            new Version(1, 0, 0));
+            new Version(1, 0, 0),
+            providedServices: [typeof(IAgingCheckpointPort), typeof(IAgingResultSinkPort)]);
     }
 
     public PluginDescriptor Descriptor { get; }

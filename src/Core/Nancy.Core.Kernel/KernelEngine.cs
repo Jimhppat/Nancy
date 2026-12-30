@@ -7,20 +7,14 @@ using Nancy.Core.Kernel.Services;
 
 namespace Nancy.Core.Kernel;
 
-// 微内核插件注册、故障重建与生命周期编排引擎
+// 串行编排插件启停、销毁与故障重建的微内核引擎
 public sealed class KernelEngine : IAsyncDisposable
 {
-    private readonly Lock _registrySync = new();
     private readonly SemaphoreSlim _lifecycleGate = new(1, 1);
-    private readonly List<PluginRegistration> _registrations = [];
-    private readonly Dictionary<string, PluginRegistration> _registrationMap = new(StringComparer.OrdinalIgnoreCase);
+    private readonly PluginCatalog _catalog = new();
     private readonly ServiceRegistry _services;
     private readonly IDisposable? _ownedEventBus;
     private readonly PluginLifecycleRunner _runner;
-
-    private IReadOnlyList<PluginRegistration>? _orderedRegistrations;
-    private bool _hasBooted;
-    private bool _isRunning;
     private int _disposed;
 
     // 初始化内核引擎并绑定时间源与阶段时限
@@ -57,32 +51,14 @@ public sealed class KernelEngine : IAsyncDisposable
 
     public IKernelEventBus EventBus { get; }
 
-    // 通过工厂注册插件，启动后禁止动态追加
+    // 通过工厂注册插件，首次启动校验通过后禁止追加
     public void RegisterPlugin(Func<IPlugin> pluginFactory)
     {
         ThrowIfDisposed();
-        var registration = new PluginRegistration(pluginFactory);
-
-        lock (_registrySync)
-        {
-            ThrowIfDisposed();
-
-            if (_hasBooted)
-            {
-                throw new InvalidOperationException("Cannot register plugins after the kernel has started.");
-            }
-
-            if (!_registrationMap.TryAdd(registration.Descriptor.Id, registration))
-            {
-                throw new InvalidOperationException(
-                    $"Plugin '{registration.Descriptor.Id}' is already registered.");
-            }
-
-            _registrations.Add(registration);
-        }
+        _catalog.Add(new PluginRegistration(pluginFactory), ThrowIfDisposed);
     }
 
-    // 销毁故障态插件实例并通过工厂重建至初始态
+    // 销毁故障插件及其传递下游并用工厂重建至初始态
     public async Task RebuildPluginAsync(
         string pluginId,
         CancellationToken cancellationToken = default)
@@ -95,20 +71,24 @@ public sealed class KernelEngine : IAsyncDisposable
         try
         {
             ThrowIfDisposed();
-            var registration = GetRequiredRegistration(pluginId);
+            var registration = _catalog.GetRequired(pluginId);
 
-            if (registration.State != PluginState.Faulted)
+            // 上次重建时工厂失败会停在已销毁态，允许重试
+            if (registration.State is not (PluginState.Faulted or PluginState.Disposed))
             {
                 throw new InvalidOperationException(
                     $"Plugin '{registration.Descriptor.Id}' must be in Faulted state to rebuild, but is '{registration.State}'.");
             }
 
-            var errors = new List<Exception>();
-            await _runner
-                .DisposeSingleAsync(registration, errors, new NotificationCircuit())
+            // 下游先停先毁，停机时仍可调用上游旧服务
+            var targets = _catalog.CollectRebuildTargets(registration);
+            var circuit = new NotificationCircuit();
+            var errors = await _runner
+                .StopRunningReverseAsync(targets, circuit, CancellationToken.None)
                 .ConfigureAwait(false);
+            errors.AddRange(await _runner.DisposeAllReverseAsync(targets, circuit).ConfigureAwait(false));
+            RecreateFromFactories(targets, errors);
 
-            registration.RebuildFromFactory();
             LifecycleErrors.ThrowIfAny(errors);
         }
         finally
@@ -121,10 +101,10 @@ public sealed class KernelEngine : IAsyncDisposable
     public PluginState GetPluginState(string pluginId)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(pluginId);
-        return GetRequiredRegistration(pluginId).State;
+        return _catalog.GetRequired(pluginId).State;
     }
 
-    // 按拓扑顺序执行两阶段初始化与启动
+    // 按拓扑顺序两阶段拉起全部尚未运行的插件
     public async Task StartAsync(CancellationToken cancellationToken = default)
     {
         ThrowIfDisposed();
@@ -133,19 +113,12 @@ public sealed class KernelEngine : IAsyncDisposable
         try
         {
             ThrowIfDisposed();
-
-            if (_isRunning)
-            {
-                throw new InvalidOperationException("KernelEngine is already running.");
-            }
-
-            var ordered = ResolveOrderedRegistrations();
+            var ordered = _catalog.ResolveStartupOrder(_services.IsHostProvided);
             EnsureNoFaultedPlugins(ordered);
 
             var notificationErrors = await _runner
                 .InitializeAndStartAsync(ordered, cancellationToken)
                 .ConfigureAwait(false);
-            _isRunning = true;
 
             if (notificationErrors.Count > 0)
             {
@@ -169,17 +142,9 @@ public sealed class KernelEngine : IAsyncDisposable
         try
         {
             ThrowIfDisposed();
-
-            if (_orderedRegistrations is null)
-            {
-                _isRunning = false;
-                return;
-            }
-
             var errors = await _runner
-                .StopRunningReverseAsync(_orderedRegistrations, new NotificationCircuit(), cancellationToken)
+                .StopRunningReverseAsync(_catalog.GetLifecycleOrder(), new NotificationCircuit(), cancellationToken)
                 .ConfigureAwait(false);
-            _isRunning = false;
             LifecycleErrors.ThrowIfAny(errors);
         }
         finally
@@ -200,12 +165,11 @@ public sealed class KernelEngine : IAsyncDisposable
 
         try
         {
-            var targets = GetDisposalOrderSnapshot();
+            var targets = _catalog.GetLifecycleOrder();
             var circuit = new NotificationCircuit();
             var stopErrors = await _runner
                 .StopRunningReverseAsync(targets, circuit, CancellationToken.None)
                 .ConfigureAwait(false);
-            _isRunning = false;
 
             var disposeErrors = await _runner.DisposeAllReverseAsync(targets, circuit).ConfigureAwait(false);
             List<Exception> combined = [.. stopErrors, .. disposeErrors];
@@ -219,38 +183,6 @@ public sealed class KernelEngine : IAsyncDisposable
         }
     }
 
-    // 按插件标识查找已注册容器，不存在则抛异常
-    private PluginRegistration GetRequiredRegistration(string pluginId)
-    {
-        lock (_registrySync)
-        {
-            if (_registrationMap.TryGetValue(pluginId.Trim(), out var registration))
-            {
-                return registration;
-            }
-        }
-
-        throw new KeyNotFoundException($"Plugin '{pluginId}' is not registered.");
-    }
-
-    // 冻结注册表并按当前描述重新解析拓扑正序
-    private IReadOnlyList<PluginRegistration> ResolveOrderedRegistrations()
-    {
-        List<PluginRegistration> snapshot;
-        lock (_registrySync)
-        {
-            _hasBooted = true;
-            snapshot = [.. _registrations];
-        }
-
-        var descriptors = snapshot.Select(item => item.Descriptor).ToArray();
-        var sorted = PluginDependencyResolver.ResolveStartupOrder(descriptors);
-        var ordered = sorted.Select(descriptor => _registrationMap[descriptor.Id]).ToArray();
-
-        _orderedRegistrations = ordered;
-        return ordered;
-    }
-
     // 拦截存在故障插件时的非法启动请求
     private static void EnsureNoFaultedPlugins(IReadOnlyList<PluginRegistration> registrations)
     {
@@ -262,17 +194,19 @@ public sealed class KernelEngine : IAsyncDisposable
         }
     }
 
-    // 获取销毁阶段应遵循的插件顺序快照
-    private IReadOnlyList<PluginRegistration> GetDisposalOrderSnapshot()
+    // 逐个用工厂重建已销毁实例并收集工厂异常
+    private static void RecreateFromFactories(List<PluginRegistration> targets, List<Exception> errors)
     {
-        if (_orderedRegistrations is not null)
+        foreach (var target in targets)
         {
-            return _orderedRegistrations;
-        }
-
-        lock (_registrySync)
-        {
-            return [.. _registrations];
+            try
+            {
+                target.RebuildFromFactory();
+            }
+            catch (Exception ex)
+            {
+                errors.Add(ex);
+            }
         }
     }
 

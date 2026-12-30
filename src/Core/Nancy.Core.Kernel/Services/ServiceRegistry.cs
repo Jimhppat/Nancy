@@ -47,36 +47,14 @@ public sealed class ServiceRegistry : IServiceRegistry
         RegisterCore(instance, ownerPluginId);
     }
 
-    // 校验调用方插件依赖声明后尝试解析服务
-    internal bool TryResolveForPlugin<TService>(
-        string callerPluginId,
-        IReadOnlySet<string> declaredDependencies,
-        [NotNullWhen(true)] out TService? service) where TService : class
-    {
-        if (!_services.TryGetValue(typeof(TService), out var entry))
-        {
-            service = null;
-            return false;
-        }
+    // 判断契约是否由内核或宿主直接注册
+    internal bool IsHostProvided(Type contract) =>
+        _services.TryGetValue(contract, out var entry) && entry.OwnerPluginId is null;
 
-        EnsureDependencyDeclared<TService>(callerPluginId, declaredDependencies, entry.OwnerPluginId);
-        service = (TService)entry.Instance;
-        return true;
-    }
-
-    // 校验调用方插件依赖声明后解析必需服务
-    internal TService ResolveRequiredForPlugin<TService>(
-        string callerPluginId,
-        IReadOnlySet<string> declaredDependencies) where TService : class
-    {
-        if (TryResolveForPlugin<TService>(callerPluginId, declaredDependencies, out var service))
-        {
-            return service;
-        }
-
-        throw new InvalidOperationException(
-            $"Required service '{typeof(TService).FullName}' is not registered.");
-    }
+    // 判断契约当前是否由指定插件注册
+    internal bool IsOwnedBy(Type contract, string pluginId) =>
+        _services.TryGetValue(contract, out var entry) &&
+        string.Equals(entry.OwnerPluginId, pluginId, StringComparison.OrdinalIgnoreCase);
 
     // 移除指定故障或已销毁插件注册的全部服务
     internal void RemoveServicesOwnedBy(string ownerPluginId)
@@ -101,30 +79,5 @@ public sealed class ServiceRegistry : IServiceRegistry
             throw new InvalidOperationException(
                 $"Service '{typeof(TService).FullName}' is already registered.");
         }
-    }
-
-    // 校验服务提供者为内核、自身或已声明依赖
-    private static void EnsureDependencyDeclared<TService>(
-        string callerPluginId,
-        IReadOnlySet<string> declaredDependencies,
-        string? ownerPluginId)
-    {
-        if (ownerPluginId is null)
-        {
-            return;
-        }
-
-        if (string.Equals(callerPluginId, ownerPluginId, StringComparison.OrdinalIgnoreCase))
-        {
-            return;
-        }
-
-        if (declaredDependencies.Contains(ownerPluginId))
-        {
-            return;
-        }
-
-        throw new InvalidOperationException(
-            $"Plugin '{callerPluginId}' cannot resolve service '{typeof(TService).FullName}' provided by '{ownerPluginId}' without declaring '{ownerPluginId}' in Dependencies.");
     }
 }

@@ -36,14 +36,15 @@ public sealed class KernelIsolationAndRecoveryTests
         using var cancelFirstAttempt = new CancellationTokenSource();
 
         await using var engine = new KernelEngine();
-        engine.RegisterPlugin(() => new RecordingPlugin("plugin.base", timeline));
+        engine.RegisterPlugin(() => new RecordingPlugin("plugin.base", timeline, provides: [typeof(ILowerLayer)]));
         engine.RegisterPlugin(() =>
         {
             var currentGen = ++generation;
             return new RecordingPlugin(
                 "plugin.recoverable",
                 timeline,
-                dependencies: ["plugin.base"],
+                provides: [typeof(IDriverContract)],
+                requires: [typeof(ILowerLayer)],
                 onInitialize: (ctx, _) =>
                 {
                     ctx.Services.Register<IDriverContract>(new DriverService(currentGen));
@@ -75,9 +76,9 @@ public sealed class KernelIsolationAndRecoveryTests
         Assert.Equal(2, engine.Services.ResolveRequired<IDriverContract>().Generation);
     }
 
-    // 验证漏声明依赖时越权解析服务被立即拦截
+    // 验证解析未声明契约被拦截而宿主契约可声明使用
     [Fact]
-    public async Task ScopedServices_UndeclaredDependencyResolve_ShouldThrowWithBothIds()
+    public async Task ScopedServices_UndeclaredContractResolve_ShouldThrowNamingPluginAndContract()
     {
         var timeline = new List<string>();
         await using var engine = new KernelEngine();
@@ -89,6 +90,7 @@ public sealed class KernelIsolationAndRecoveryTests
         engine.RegisterPlugin(() => new RecordingPlugin(
             "plugin.provider",
             timeline,
+            provides: [typeof(IDriverContract)],
             onInitialize: (ctx, _) =>
             {
                 ctx.Services.Register<IDriverContract>(new DriverService(1));
@@ -98,6 +100,7 @@ public sealed class KernelIsolationAndRecoveryTests
         engine.RegisterPlugin(() => new RecordingPlugin(
             "plugin.consumer",
             timeline,
+            requires: [typeof(IHostConfigContract)],
             onInitialize: (ctx, _) =>
             {
                 consumerContext = ctx;
@@ -112,7 +115,7 @@ public sealed class KernelIsolationAndRecoveryTests
             consumerContext!.Services.ResolveRequired<IDriverContract>());
 
         Assert.Contains("plugin.consumer", ex.Message, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("plugin.provider", ex.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains(nameof(IDriverContract), ex.Message, StringComparison.Ordinal);
     }
 
     // 验证插件销毁后其注册的服务被自动清理
@@ -125,6 +128,7 @@ public sealed class KernelIsolationAndRecoveryTests
         engine.RegisterPlugin(() => new RecordingPlugin(
             "plugin.ephemeral",
             timeline,
+            provides: [typeof(IDriverContract)],
             onInitialize: (ctx, _) =>
             {
                 ctx.Services.Register<IDriverContract>(new DriverService(1));
@@ -197,6 +201,7 @@ public sealed class KernelIsolationAndRecoveryTests
         engine.RegisterPlugin(() => new RecordingPlugin(
             "plugin.modbus",
             timeline,
+            provides: [typeof(IDriverContract)],
             onInitialize: (ctx, _) =>
             {
                 driverContext = ctx;
@@ -223,11 +228,11 @@ public sealed class KernelIsolationAndRecoveryTests
 
         await using var engine = new KernelEngine(
             options: new KernelOptions { PluginShutdownTimeout = TimeSpan.FromMilliseconds(60) });
-        engine.RegisterPlugin(() => new RecordingPlugin("plugin.power", timeline));
+        engine.RegisterPlugin(() => new RecordingPlugin("plugin.power", timeline, provides: [typeof(ILowerLayer)]));
         engine.RegisterPlugin(() => new RecordingPlugin(
             "plugin.hung.mes",
             timeline,
-            dependencies: ["plugin.power"],
+            requires: [typeof(ILowerLayer)],
             onStop: _ => neverCompletes.Task));
 
         await engine.StartAsync();

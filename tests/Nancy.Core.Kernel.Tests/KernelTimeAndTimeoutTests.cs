@@ -111,11 +111,11 @@ public sealed class KernelTimeAndTimeoutTests
         var entered = new TaskCompletionSource();
         var defaultStartupTimeout = new KernelOptions().PluginStartupTimeout;
         var engine = new KernelEngine(timeProvider: clock);
-        engine.RegisterPlugin(() => new RecordingPlugin("plugin.power", timeline));
+        engine.RegisterPlugin(() => new RecordingPlugin("plugin.power", timeline, provides: [typeof(ILowerLayer)]));
         engine.RegisterPlugin(() => new RecordingPlugin(
             "plugin.slow",
             timeline,
-            dependencies: ["plugin.power"],
+            requires: [typeof(ILowerLayer)],
             onStart: _ => HangAfterSignal(entered)));
 
         var startTask = engine.StartAsync();
@@ -138,11 +138,11 @@ public sealed class KernelTimeAndTimeoutTests
         var entered = new TaskCompletionSource();
         using var cancellation = new CancellationTokenSource();
         var engine = new KernelEngine(timeProvider: new ManualTimeProvider(BaseTime));
-        engine.RegisterPlugin(() => new RecordingPlugin("plugin.power", timeline));
+        engine.RegisterPlugin(() => new RecordingPlugin("plugin.power", timeline, provides: [typeof(ILowerLayer)]));
         engine.RegisterPlugin(() => new RecordingPlugin(
             "plugin.deaf",
             timeline,
-            dependencies: ["plugin.power"],
+            requires: [typeof(ILowerLayer)],
             onStart: _ => HangAfterSignal(entered)));
 
         var startTask = engine.StartAsync(cancellation.Token);

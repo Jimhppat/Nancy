@@ -1,4 +1,3 @@
-using Nancy.Core.Abstractions.Plugins;
 using Nancy.Core.Application.Aging.Models;
 using Nancy.Core.Application.Aging.Plugins;
 using Nancy.Core.Application.Aging.Ports;
@@ -32,29 +31,8 @@ public sealed class SchedulerAndStoragePluginTests : IDisposable
         }
     }
 
-    private sealed class MinimalPowerStubPlugin : IPlugin, IAgingSlotPowerPort
+    private sealed class MinimalPowerStub : IAgingSlotPowerPort
     {
-        public PluginDescriptor Descriptor { get; } = new(
-            "test.power.stub",
-            "Minimal Power Stub",
-            new Version(1, 0, 0));
-
-        // 注册最小供电控制测试桩端口
-        public Task InitializeAsync(IPluginContext context, CancellationToken cancellationToken = default)
-        {
-            context.Services.Register<IAgingSlotPowerPort>(this);
-            return Task.CompletedTask;
-        }
-
-        // 启动供电测试桩插件
-        public Task StartAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
-
-        // 停止供电测试桩插件
-        public Task StopAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
-
-        // 释放供电测试桩插件
-        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
-
         // 模拟闭合工位电源
         public ValueTask PowerOnAsync(int slotId, CancellationToken cancellationToken = default) =>
             ValueTask.CompletedTask;
@@ -121,19 +99,17 @@ public sealed class SchedulerAndStoragePluginTests : IDisposable
         Assert.Equal(AgingState.Passed, await control2.PatrolSlotAsync(1));
     }
 
-    // 装配本地存储、应用层与高频测试调度插件
+    // 宿主提供供电端口并以依赖逆序注册插件
     private KernelEngine BuildKernel()
     {
         var engine = new KernelEngine();
-        engine.RegisterPlugin(() => new LocalStoragePlugin(_tempDir));
-        engine.RegisterPlugin(() => new MinimalPowerStubPlugin());
-        engine.RegisterPlugin(() => new AgingApplicationPlugin(
-            dependencies: [LocalStoragePlugin.DefaultPluginId, "test.power.stub"],
-            slotCapacity: 4));
+        engine.Services.Register<IAgingSlotPowerPort>(new MinimalPowerStub());
         engine.RegisterPlugin(() => new AgingSchedulerPlugin(
             new AgingSchedulerOptions(
                 TimeSpan.FromMilliseconds(20),
                 TimeSpan.FromMilliseconds(25))));
+        engine.RegisterPlugin(() => new AgingApplicationPlugin(slotCapacity: 4));
+        engine.RegisterPlugin(() => new LocalStoragePlugin(_tempDir));
         return engine;
     }
 }

@@ -1,5 +1,4 @@
 using Nancy.Core.Abstractions.Plugins;
-using Nancy.Core.Application.Aging.Plugins;
 using Nancy.Core.Application.Aging.Ports;
 
 namespace Nancy.Plugins.Scheduler;
@@ -19,26 +18,19 @@ public sealed class AgingSchedulerPlugin : IPlugin
     private Task? _patrolTask;
     private Task? _checkpointTask;
 
-    // 构建调度插件并声明对老化应用层的前置依赖
+    // 构建调度插件并声明所需的老化控制端口
     public AgingSchedulerPlugin(
         AgingSchedulerOptions? options = null,
-        TimeProvider? timeProvider = null,
-        IEnumerable<string>? extraDependencies = null)
+        TimeProvider? timeProvider = null)
     {
         _options = options ?? AgingSchedulerOptions.Default;
         _timeProvider = timeProvider ?? TimeProvider.System;
-
-        List<string> deps = [AgingApplicationPlugin.DefaultPluginId];
-        if (extraDependencies is not null)
-        {
-            deps.AddRange(extraDependencies);
-        }
 
         Descriptor = new PluginDescriptor(
             DefaultPluginId,
             "Nancy Aging Watchdog & Checkpoint Scheduler",
             new Version(1, 0, 0),
-            deps);
+            requiredServices: [typeof(IAgingControlPort)]);
     }
 
     public PluginDescriptor Descriptor { get; }

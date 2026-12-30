@@ -55,9 +55,9 @@ public sealed class KernelRebuildAndRegistryTests
             timeline.Where(item => item.StartsWith("stop:", StringComparison.Ordinal)).ToArray());
     }
 
-    // 验证注入的注册表仍强制依赖边界与故障清理
+    // 验证注入的注册表仍强制契约声明边界与故障清理
     [Fact]
-    public async Task InjectedRegistry_ShouldKeepDependencyBoundaryAndFaultCleanup()
+    public async Task InjectedRegistry_ShouldKeepContractBoundaryAndFaultCleanup()
     {
         var timeline = new List<string>();
         var registry = new ServiceRegistry();
@@ -68,6 +68,7 @@ public sealed class KernelRebuildAndRegistryTests
         engine.RegisterPlugin(() => new RecordingPlugin(
             "plugin.provider",
             timeline,
+            provides: [typeof(IDriverContract)],
             onInitialize: (ctx, _) =>
             {
                 providerContext = ctx;
@@ -97,8 +98,8 @@ public sealed class KernelRebuildAndRegistryTests
         List<string> timeline,
         Action<IPluginContext> captureSideContext)
     {
-        engine.RegisterPlugin(() => new RecordingPlugin("plugin.high", timeline, dependencies: ["plugin.low"]));
-        engine.RegisterPlugin(() => new RecordingPlugin("plugin.low", timeline));
+        engine.RegisterPlugin(() => new RecordingPlugin("plugin.high", timeline, requires: [typeof(ILowerLayer)]));
+        engine.RegisterPlugin(() => new RecordingPlugin("plugin.low", timeline, provides: [typeof(ILowerLayer)]));
         engine.RegisterPlugin(() => new RecordingPlugin(
             "plugin.side",
             timeline,

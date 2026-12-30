@@ -1,37 +1,49 @@
 using System.Diagnostics.CodeAnalysis;
+using Nancy.Core.Abstractions.Plugins;
 using Nancy.Core.Abstractions.Services;
 
 namespace Nancy.Core.Kernel.Services;
 
-// 绑定插件身份、依赖边界与在役校验的服务视图
+// 按插件契约声明与在役状态受限的服务视图
 internal sealed class PluginScopedServiceRegistry : IServiceRegistry
 {
     private readonly ServiceRegistry _root;
     private readonly string _pluginId;
-    private readonly HashSet<string> _declaredDependencies;
+    private readonly HashSet<Type> _registrableContracts;
+    private readonly HashSet<Type> _resolvableContracts;
     private readonly Func<Action, bool> _tryRunWhileOwnerActive;
 
-    // 构建绑定插件标识、依赖集合与在役闸门的视图
+    // 构建绑定插件契约声明与在役闸门的视图
     public PluginScopedServiceRegistry(
         ServiceRegistry root,
-        string pluginId,
-        IEnumerable<string> declaredDependencies,
+        PluginDescriptor descriptor,
         Func<Action, bool> tryRunWhileOwnerActive)
     {
         ArgumentNullException.ThrowIfNull(root);
-        ArgumentException.ThrowIfNullOrWhiteSpace(pluginId);
-        ArgumentNullException.ThrowIfNull(declaredDependencies);
+        ArgumentNullException.ThrowIfNull(descriptor);
         ArgumentNullException.ThrowIfNull(tryRunWhileOwnerActive);
 
         _root = root;
-        _pluginId = pluginId;
-        _declaredDependencies = new HashSet<string>(declaredDependencies, StringComparer.OrdinalIgnoreCase);
+        _pluginId = descriptor.Id;
+        _registrableContracts = [.. descriptor.ProvidedServices];
+        _resolvableContracts =
+        [
+            .. descriptor.ProvidedServices,
+            .. descriptor.RequiredServices,
+            .. descriptor.OptionalServices,
+        ];
         _tryRunWhileOwnerActive = tryRunWhileOwnerActive;
     }
 
-    // 仅在归属实例仍在役时以其名义注册服务
+    // 仅在归属实例在役时注册其声明提供的服务
     public void Register<TService>(TService instance) where TService : class
     {
+        if (!_registrableContracts.Contains(typeof(TService)))
+        {
+            throw new InvalidOperationException(
+                $"Plugin '{_pluginId}' cannot register service '{typeof(TService).FullName}' without declaring it in ProvidedServices.");
+        }
+
         if (_tryRunWhileOwnerActive(() => _root.RegisterOwned(instance, _pluginId)))
         {
             return;
@@ -41,11 +53,29 @@ internal sealed class PluginScopedServiceRegistry : IServiceRegistry
             $"Plugin '{_pluginId}' can no longer register services: its instance is faulted, disposed, or replaced.");
     }
 
-    // 在当前插件授权依赖范围内尝试解析服务
-    public bool TryResolve<TService>([NotNullWhen(true)] out TService? service) where TService : class =>
-        _root.TryResolveForPlugin(_pluginId, _declaredDependencies, out service);
+    // 尝试解析当前插件已声明的服务契约
+    public bool TryResolve<TService>([NotNullWhen(true)] out TService? service) where TService : class
+    {
+        EnsureDeclared<TService>();
+        return _root.TryResolve(out service);
+    }
 
-    // 在当前插件授权依赖范围内解析必需服务
-    public TService ResolveRequired<TService>() where TService : class =>
-        _root.ResolveRequiredForPlugin<TService>(_pluginId, _declaredDependencies);
+    // 解析当前插件已声明的必需服务契约
+    public TService ResolveRequired<TService>() where TService : class
+    {
+        EnsureDeclared<TService>();
+        return _root.ResolveRequired<TService>();
+    }
+
+    // 拦截解析未声明契约，保证启动顺序推导可信
+    private void EnsureDeclared<TService>()
+    {
+        if (_resolvableContracts.Contains(typeof(TService)))
+        {
+            return;
+        }
+
+        throw new InvalidOperationException(
+            $"Plugin '{_pluginId}' cannot resolve service '{typeof(TService).FullName}' without declaring it in RequiredServices or OptionalServices.");
+    }
 }

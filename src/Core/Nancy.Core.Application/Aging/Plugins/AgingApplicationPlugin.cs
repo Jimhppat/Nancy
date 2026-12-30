@@ -14,9 +14,8 @@ public sealed class AgingApplicationPlugin : IPlugin
     private readonly int _maxPowerOffAttempts;
     private AgingOrchestrator? _orchestrator;
 
-    // 构建老化应用插件并配置机台定长通道容量
+    // 构建老化应用插件并声明其端口契约供需
     public AgingApplicationPlugin(
-        IEnumerable<string>? dependencies = null,
         TimeProvider? timeProvider = null,
         int slotCapacity = AgingOrchestrator.DefaultSlotCapacity,
         int maxPowerOffAttempts = AgingOrchestrator.DefaultPowerOffAttempts)
@@ -28,7 +27,14 @@ public sealed class AgingApplicationPlugin : IPlugin
             DefaultPluginId,
             "Nancy Aging Application",
             new Version(1, 0, 0),
-            dependencies);
+            providedServices:
+            [
+                typeof(IAgingControlPort),
+                typeof(IAgingSampleIngressPort),
+                typeof(IAgingSnapshotQueryPort),
+            ],
+            requiredServices: [typeof(IAgingSlotPowerPort)],
+            optionalServices: [typeof(IAgingResultSinkPort), typeof(IAgingCheckpointPort)]);
         _timeProvider = timeProvider;
         _slotCapacity = slotCapacity;
         _maxPowerOffAttempts = maxPowerOffAttempts;

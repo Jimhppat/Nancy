@@ -29,7 +29,7 @@ public sealed class KernelEngineTests
         engine.RegisterPlugin(() => new RecordingPlugin(
             "plugin.app",
             timeline,
-            dependencies: ["plugin.driver"],
+            requires: [typeof(ISharedClock)],
             onInitialize: (ctx, _) =>
             {
                 appContext = ctx;
@@ -44,14 +44,15 @@ public sealed class KernelEngineTests
         engine.RegisterPlugin(() => new RecordingPlugin(
             "plugin.driver",
             timeline,
-            dependencies: ["plugin.core"],
+            provides: [typeof(ISharedClock)],
+            requires: [typeof(ILowerLayer)],
             onInitialize: (ctx, _) =>
             {
                 ctx.Services.Register<ISharedClock>(new FakeClock("driver-clock"));
                 return Task.CompletedTask;
             }));
 
-        engine.RegisterPlugin(() => new RecordingPlugin("plugin.core", timeline));
+        engine.RegisterPlugin(() => new RecordingPlugin("plugin.core", timeline, provides: [typeof(ILowerLayer)]));
 
         await engine.StartAsync();
         Assert.Equal("driver-clock", resolvedClockSource);
@@ -88,12 +89,16 @@ public sealed class KernelEngineTests
         var timeline = new List<string>();
         await using var engine = new KernelEngine();
 
-        engine.RegisterPlugin(() => new RecordingPlugin("plugin.first", timeline));
-        engine.RegisterPlugin(() => new RecordingPlugin("plugin.second", timeline, ["plugin.first"]));
+        engine.RegisterPlugin(() => new RecordingPlugin("plugin.first", timeline, provides: [typeof(ILowerLayer)]));
+        engine.RegisterPlugin(() => new RecordingPlugin(
+            "plugin.second",
+            timeline,
+            provides: [typeof(IMiddleLayer)],
+            requires: [typeof(ILowerLayer)]));
         engine.RegisterPlugin(() => new RecordingPlugin(
             "plugin.failing",
             timeline,
-            ["plugin.second"],
+            requires: [typeof(IMiddleLayer)],
             onStart: _ => throw new InvalidOperationException("Simulated startup crash.")));
 
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => engine.StartAsync());

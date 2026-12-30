@@ -99,6 +99,7 @@ public sealed class KernelStaleInstanceTests
             return new RecordingPlugin(
                 PluginId,
                 [],
+                provides: [typeof(IDriverContract)],
                 onInitialize: (context, _) =>
                 {
                     if (isFirst)

@@ -173,6 +173,7 @@ internal sealed class PluginLifecycleRunner
                         _startupTimeout,
                         cancellationToken)
                     .ConfigureAwait(false);
+                _coordinator.EnsureProvidedServicesRegistered(registration);
                 await _coordinator
                     .TransitionAsync(registration, PluginState.Initialized, notificationErrors, circuit)
                     .ConfigureAwait(false);
@@ -197,6 +198,12 @@ internal sealed class PluginLifecycleRunner
 
         foreach (var registration in ordered)
         {
+            // 本次启动前已在运行的插件不参与回滚
+            if (registration.State == PluginState.Running)
+            {
+                continue;
+            }
+
             var startErrors = await TryStartSingleAsync(registration, notificationErrors, circuit, cancellationToken)
                 .ConfigureAwait(false);
             if (startErrors is null)
@@ -225,11 +232,6 @@ internal sealed class PluginLifecycleRunner
         NotificationCircuit circuit,
         CancellationToken cancellationToken)
     {
-        if (registration.State == PluginState.Running)
-        {
-            return null;
-        }
-
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
